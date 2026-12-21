@@ -29,7 +29,7 @@
 ## v2.1 / v2.0 核心升级
 
 - **✨ v2.1.0 效率与运维增强**：
-  - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` 鉴权；浏览器可执行文件启动前校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位。
+  - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` / `Authorization: Bearer` 鉴权（设置页可复制 token 给外部脚本）；关闭 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`；浏览器可执行文件启动前做二进制魔数 + Chromium 资源文件校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位；**保险库未启用时默认禁止明文保存密码/2FA/代理凭据**（需设置页显式勾选「允许明文保存敏感字段」）。
   - **UA / Client Hints 与内核版本一致**：自动读取内核真实版本并重写 UA 与 UA-CH（品牌列表/GREASE/平台版本按 Chromium 算法生成），避免 UA 声称版本与 TLS/内核版本不一致。
   - **每配置独立启动参数 (`extra_args`)**：可为单个配置追加 `--fingerprint=<seed>`、`--fingerprint-tls-profile=chrome-<major>` 等参数，用于接入 Clearcote 等自带引擎级指纹/TLS persona 的 Chromium 内核。
   - **反检测注入加固**：去掉 `Function.prototype.toString` 上的自有 Symbol 守卫，所有包装函数改为无 `prototype` 的 method 形态，`enumerateDevices` 返回原型 getter，CDP 注入不再发送 `Runtime.enable`，并改为 `waitForDebuggerOnStart` 暂停后注入。

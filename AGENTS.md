@@ -28,10 +28,12 @@
 
 - **凭据与数据不入库、不落日志**：`data/`、`profiles.json`、`vault.meta.json`、导出的 JSON / Cookies、`*.log`、`runtime*/`、`releases/`、`.venv/` 一律不提交。日志、报错、报告里不出现明文密码、2FA 密钥、代理账密、Cookie。
 - **本地服务不暴露**：后端只绑 `127.0.0.1`。不要把 host 改成 `0.0.0.0`，也不要加让外部访问的隧道或反代。
-- **本地 API 访问控制**（`backend.py` 的 `local_api_guard` 中间件）：Host 必须是回环主机名（`127.0.0.1` / `localhost` / `::1`，防 DNS rebinding）；带 `Origin` 头时必须是回环 `http` 来源（防恶意网页跨域读取）；除 `/api/health` 外所有 `/api/*` 必须带 `X-MPBH-Token`，值为每次启动随机生成的 `API_TOKEN`（可用 `MPBH_API_TOKEN` 环境变量固定），由 `GET /` 注入 `index.html` 的 `API_TOKEN` 常量，前端 `window.fetch` 包装统一加头。新增 API 不需要额外改鉴权；新增绕过 `fetch` 的前端请求（如 `EventSource`）必须自行带上该头。**禁止**恢复 `CORSMiddleware(allow_origins=["*"])` 或关闭该中间件。
+- **本地 API 访问控制**（`backend.py` 的 `local_api_guard` 中间件）：Host 必须是回环主机名（`127.0.0.1` / `localhost` / `::1`，防 DNS rebinding）；带 `Origin` 头时必须是回环 `http` 来源（防恶意网页跨域读取）；除 `/api/health` 外所有 `/api/*` 必须带 `X-MPBH-Token`（或 `Authorization: Bearer <token>`），值为每次启动随机生成的 `API_TOKEN`（可用 `MPBH_API_TOKEN` 环境变量固定），由 `GET /` 注入 `index.html` 的 `API_TOKEN` 常量，前端 `window.fetch` 包装统一加头，设置页「本地 API Token」卡片可复制给外部脚本。FastAPI 的 `/docs`、`/redoc`、`/openapi.json` 已关闭（`docs_url=None, redoc_url=None, openapi_url=None`）。新增 API 不需要额外改鉴权；新增绕过 `fetch` 的前端请求（如 `EventSource`）必须自行带上该头。**禁止**恢复 `CORSMiddleware(allow_origins=["*"])` 或关闭该中间件。
 - **主密码不落盘**：`data/vault.meta.json` 只存 salt 与 verifier。任何代码路径不得把主密码或派生密钥写进文件、日志或响应。
 - **保险库锁定时拒绝写操作**：所有会改 `profiles.json` 的接口先判 `vault.status()["locked"]` 并返回 `_locked_error()`；`save_profiles()` 在锁定时会抛 `PermissionError`。
+- **明文敏感字段默认禁止**：保险库未启用且 `settings.allow_plaintext_secrets` 未显式开启时，add / update / clone / batch-import / import-json 只要携带 `password` / `twofa_secret` / `proxy_server` 就返回 `_plaintext_blocked_error()`，`save_profiles()` 也做兜底拒绝；`/api/vault/disable` 在 profiles 仍有敏感字段时同样要求先显式允许明文。UI 顶部有提示条，设置页有勾选框。
 - **只关闭本应用启动的进程**：关闭浏览器走 `close_browser_profile`（先 CDP `Browser.close` 让 Chromium 刷盘，再 `terminate`/`kill` 该 `Popen` 句柄）；禁止按进程名全局 kill。
+- **浏览器可执行文件校验**（`_is_chromium_executable`）：名称必须在 Chromium 家族名单或 `chrome*/chromium*/msedge*/brave*/vivaldi*` 前缀内；文件必须是原生二进制（PE `MZ` / ELF / Mach-O；Linux 发行版的 shell wrapper 会解析其 exec 的二进制）；且 exe 同目录或版本子目录下必须存在 `resources.pak` + `icudtl.dat`（macOS 要求 `.app/Contents/Info.plist` + `Contents/Frameworks/*.framework`）。仅改名叫 `chrome-xxx` 的任意 exe 会被拒绝。
 - **前端 100% 离线**：`static/` 不引用任何外部 CDN、字体、脚本；新增前端依赖必须本地化。
 - **每次 commit 必须写详细**：标题之外必须有 body，写清楚「做了什么 / 为什么这样做 / 涉及哪些模块或文件 / 验证方式与结果 / 未验证项（如有） / 风险与回滚」。不要一句话 commit。
 
@@ -92,6 +94,9 @@
 14. **Clearcote 等自编译内核的 `--version` 会卡住（启动完整浏览器而非打印版本）**：`detect_browser_version` 超时后回退读同目录 `<ver>.manifest`（如 `151.0.7922.108.manifest`）。标准 Chrome/Edge 的 `--version` 正常。
 15. **通配 CORS + 无鉴权 = 任意网页可读本地 API（含明文密码/2FA/Cookie）**：已用 `local_api_guard` 修掉（回环 Host/Origin + `X-MPBH-Token`）。不要为了"调试方便"把 `allow_origins=["*"]` 或免 token 的 `/api/*` 加回来。
 16. **UA 版本与内核版本不一致本身就是检测信号**：`detect_browser_version` 取真实内核版本，启动时重写 UA、UA-CH 按 Chromium `GenerateBrandVersionList` 算法生成；新增环境/克隆/批量随机默认用内核版本。
+17. **仅按文件名前缀判断可执行文件不够**：改名叫 `chrome-fake.exe` 的任意二进制曾能过旧校验；现在同时校验二进制魔数（PE/ELF/Mach-O）与 Chromium 安装标志文件（`resources.pak` + `icudtl.dat`）。
+18. **FastAPI 默认开启的 `/docs`、`/redoc`、`/openapi.json` 不经过 `local_api_guard` 的 token 校验**：已在 `FastAPI(...)` 里全部关闭；以后新增任何“框架自带端点”都要确认它在中间件覆盖范围内。
+19. **保险库可选 = 默认明文**：未启用保险库时保存 `password`/`twofa_secret`/`proxy_server` 会明文写入 `profiles.json`。现在默认禁止，需显式勾选 `allow_plaintext_secrets` 才放行；关闭保险库加密时若仍有敏感字段也会被拦。
 
 ## 验证
 
@@ -123,7 +128,8 @@
 ## 现状与已知边界
 
 - 无自动化测试、无 CI；验证靠「验证」一节的编译、语法检查和手工冒烟。
-- 本地 API 已有 Host/Origin 校验与 `X-MPBH-Token` 鉴权（见「硬约束」），仅放行同源回环 UI；`/api/health` 与静态资源保持开放。
+- 本地 API 已有 Host/Origin 校验与 `X-MPBH-Token` / `Bearer` 鉴权（见「硬约束」），仅放行同源回环 UI；`/api/health` 与静态资源保持开放；`/docs`、`/redoc`、`/openapi.json` 已关闭。
+- 明文敏感字段默认禁止，需在设置页显式勾选 `allow_plaintext_secrets` 才允许在保险库未启用时保存。
 - `profiles.json` / `settings.json` 直接 `open(..., "w")` 覆盖写，没有原子写或备份。
 - `running_processes` 只在内存：后端重启后不追踪之前启动的浏览器窗口。
 - 外部内核：可把 `browser_executable` 指向自带 C++ 指纹/TLS persona 的 Chromium（如 Clearcote 开源构建，`--fingerprint-tls-profile=chrome-<major>` 通过每配置 `extra_args` 传入；实测其 `--version` 会挂起，已由 manifest 回退兼容）。本项目自身不编译内核、不内置 TLS MITM 代理。

@@ -110,7 +110,15 @@ TRANSIENT_PROFILE_KEYS = {
 }
 
 # ----------------- FastAPI Init -----------------
-app = FastAPI(title="MultiProfile Browser Hub", version=APP_VERSION)
+# docs/openapi/redoc are disabled: they are unauthenticated by default and not
+# needed by the bundled UI (only expose schema, no data, but keep the surface 0).
+app = FastAPI(
+    title="MultiProfile Browser Hub",
+    version=APP_VERSION,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 # Local API hardening:
 # - No wildcard CORS: only the bundled UI (same origin, loopback host) is allowed.
@@ -142,6 +150,17 @@ def _is_loopback_origin(origin: str) -> bool:
     return parsed.scheme == "http" and (parsed.hostname or "").lower() in _LOOPBACK_HOSTNAMES
 
 
+def _request_token(request: Request) -> str:
+    """Read the API token from X-MPBH-Token or `Authorization: Bearer <token>`."""
+    token = request.headers.get(_API_TOKEN_HEADER, "")
+    if token:
+        return token
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
 @app.middleware("http")
 async def local_api_guard(request: Request, call_next):
     if not _is_loopback_host(request.headers.get("host", "")):
@@ -151,7 +170,7 @@ async def local_api_guard(request: Request, call_next):
         return JSONResponse({"success": False, "error": "Forbidden origin"}, status_code=403)
     path = request.url.path
     if path.startswith("/api/") and path != "/api/health":
-        supplied = request.headers.get(_API_TOKEN_HEADER, "")
+        supplied = _request_token(request)
         if not hmac.compare_digest(supplied.encode("utf-8", "replace"), API_TOKEN.encode("utf-8")):
             return JSONResponse({"success": False, "error": "Missing or invalid API token"}, status_code=401)
     response = await call_next(request)
@@ -175,6 +194,9 @@ DEFAULT_SETTINGS = {
     "browser_executable": "",
     "extensions_dir": "",
     "extra_launch_args": "",
+    # Explicit opt-in to storing password / twofa_secret / proxy_server in
+    # plaintext profiles.json when the vault is disabled (default: refuse).
+    "allow_plaintext_secrets": False,
 }
 
 
@@ -317,9 +339,95 @@ _CHROMIUM_BINARY_NAMES = {
     "arc",
 }
 
+_EXEC_MAGIC_MACHO = {
+    b"\xcf\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+}
+
+
+def _is_binary_executable(p: Path) -> bool:
+    """True when the file starts with a native executable magic (PE / ELF / Mach-O)."""
+    try:
+        with open(p, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return False
+    if head[:2] == b"MZ":
+        return True
+    if head == b"\x7fELF":
+        return True
+    return head in _EXEC_MAGIC_MACHO
+
+
+def _resolve_linux_wrapper_script(p: Path, depth: int = 0) -> Optional[Path]:
+    """Debian/Ubuntu ship /usr/bin/google-chrome as a shell wrapper exec'ing the real binary."""
+    if depth > 3:
+        return None
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")[:8192]
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("exec") or "chrome" not in line.lower():
+            continue
+        for tok in re.findall(r'"([^"]+)"', line) + line.split():
+            tok = tok.strip('"\'')
+            if not tok or tok.startswith("-") or tok in ("exec", "chrome"):
+                continue
+            cand = tok.replace("$HERE", str(p.parent)).replace("${HERE}", str(p.parent))
+            cand = cand.replace("$DIR", str(p.parent)).replace("${DIR}", str(p.parent))
+            cp = Path(cand)
+            if not cp.is_absolute():
+                cp = p.parent / cand
+            if not cp.exists():
+                continue
+            if _is_binary_executable(cp):
+                return cp
+            nested = _resolve_linux_wrapper_script(cp, depth + 1)
+            if nested is not None:
+                return nested
+    return None
+
+
+def _has_browser_artifacts(exe: Path) -> bool:
+    """Chromium installs ship resources.pak / icudtl.dat next to the exe or in a versioned child dir.
+
+    macOS app bundles keep them inside Contents/Frameworks/*.framework instead.
+    """
+    markers = ("resources.pak", "icudtl.dat")
+    try:
+        base = exe.parent
+        if all((base / m).exists() for m in markers):
+            return True
+        for sub in base.iterdir():
+            if sub.is_dir() and all((sub / m).exists() for m in markers):
+                return True
+        # macOS .app bundle: .../Foo.app/Contents/MacOS/Foo
+        if base.name == "MacOS" and base.parent.name == "Contents":
+            fw = base.parent / "Frameworks"
+            if (base.parent / "Info.plist").exists() and fw.is_dir():
+                for sub in fw.iterdir():
+                    if sub.is_dir() and sub.name.endswith(".framework"):
+                        return True
+    except OSError:
+        return False
+    return False
+
 
 def _is_chromium_executable(path: str) -> bool:
-    """Reject non-browser executables (e.g. cmd.exe / sh / python.exe) when launching a profile."""
+    """Validate that a launch target is a real Chromium-family browser binary.
+
+    Checks, in order: allowed executable name, native binary magic (PE/ELF/Mach-O;
+    Linux shell wrappers are resolved to the binary they exec), and Chromium
+    resource artifacts (resources.pak + icudtl.dat) next to the exe or in a
+    versioned child directory. Rejects cmd.exe / python.exe / sh and any
+    non-browser file merely named like chrome*.
+    """
     try:
         p = Path(path)
         if not p.is_file():
@@ -327,10 +435,20 @@ def _is_chromium_executable(path: str) -> bool:
         name = p.name.lower()
         if name.endswith(".exe"):
             name = name[:-4]
-        if name in _CHROMIUM_BINARY_NAMES:
-            return True
-        # Self-compiled / versioned Chromium builds (e.g. chrome, chromium-123, msedge-beta).
-        return name.startswith(("chrome", "chromium", "msedge", "brave", "vivaldi"))
+        if name not in _CHROMIUM_BINARY_NAMES and not name.startswith(
+            ("chrome", "chromium", "msedge", "brave", "vivaldi")
+        ):
+            return False
+        real = p
+        if not _is_binary_executable(p):
+            # Allow distro wrapper scripts only when they exec a real browser binary.
+            if sys.platform == "win32":
+                return False
+            resolved = _resolve_linux_wrapper_script(p)
+            if resolved is None:
+                return False
+            real = resolved
+        return _has_browser_artifacts(real)
     except OSError:
         return False
 
@@ -801,12 +919,30 @@ def save_profiles(profiles: List[dict]):
     cleaned = [_strip_transient_fields(p) for p in profiles]
     if vault.is_enabled() and vault.is_unlocked():
         cleaned = [vault.encrypt_profile(p) for p in cleaned]
+    elif not _plaintext_secrets_allowed():
+        if any(_has_secret_fields(p) for p in cleaned):
+            raise PermissionError("保险库未启用且未允许明文保存敏感字段，已拒绝写入 profiles.json")
     with open(PROFILES_FILE, "w", encoding="utf-8") as f:
         json.dump(cleaned, f, ensure_ascii=False, indent=2)
 
 
 def _locked_error() -> dict:
     return {"success": False, "error": "本地保险库已锁定，请先在侧边栏输入主密码解锁后再执行此操作"}
+
+
+def _plaintext_secrets_allowed() -> bool:
+    return bool(load_settings().get("allow_plaintext_secrets", False))
+
+
+def _plaintext_blocked_error() -> dict:
+    return {
+        "success": False,
+        "error": "保险库未启用：明文保存密码/2FA/代理凭据已被默认禁止。请先开启主密码加密（侧边栏「本地保险库」），或在设置中显式勾选「允许明文保存敏感字段」。",
+    }
+
+
+def _has_secret_fields(p: dict) -> bool:
+    return any(str(p.get(f) or "").strip() for f in ("password", "twofa_secret", "proxy_server"))
 
 
 def generate_next_id(profiles: List[dict]) -> str:
@@ -984,6 +1120,8 @@ async def disable_vault(req: VaultPasswordRequest):
         return {"success": False, "error": "主密码不正确，无法关闭加密"}
     async with profiles_lock:
         decrypted = load_profiles()
+        if any(_has_secret_fields(p) for p in decrypted) and not _plaintext_secrets_allowed():
+            return {"success": False, "error": "profiles 中仍有密码/2FA/代理凭据：关闭加密会明文落盘。请先在设置中显式允许明文保存敏感字段，或先清空这些字段再关闭加密。"}
         vault.disable()
         save_raw_profiles(decrypted)
     return {"success": True, "vault": vault.status(), "message": "已关闭主密码加密并恢复明文存储"}
@@ -1090,6 +1228,10 @@ def list_profiles():
 async def add_profile(req: ProfileItem):
     if vault.status()["locked"]:
         return _locked_error()
+    if not vault.is_enabled() and not _plaintext_secrets_allowed() and any(
+        str(getattr(req, f) or "").strip() for f in ("password", "twofa_secret", "proxy_server")
+    ):
+        return _plaintext_blocked_error()
     async with profiles_lock:
         profiles = load_profiles()
         new_id = generate_next_id(profiles)
@@ -1139,6 +1281,8 @@ async def clone_profile(req: ActionRequest):
         src = next((p for p in profiles if str(p["id"]) == str(req.id)), None)
         if not src:
             return {"success": False, "error": "源配置不存在"}
+        if not vault.is_enabled() and not _plaintext_secrets_allowed() and _has_secret_fields(src):
+            return _plaintext_blocked_error()
 
         new_id = generate_next_id(profiles)
         rel_dir = _portable_rel_path(new_id)
@@ -1165,6 +1309,10 @@ async def update_profile(req: ProfileItem):
         return _locked_error()
     if not req.id:
         return {"success": False, "error": "缺少 profile ID"}
+    if not vault.is_enabled() and not _plaintext_secrets_allowed() and any(
+        str(getattr(req, f) or "").strip() for f in ("password", "twofa_secret", "proxy_server")
+    ):
+        return _plaintext_blocked_error()
 
     async with profiles_lock:
         profiles = load_profiles()
@@ -1338,6 +1486,10 @@ async def batch_import(req: BatchImportRequest):
     lines = [l.strip() for l in req.raw_text.splitlines() if l.strip()]
     if not lines:
         return {"success": False, "error": "输入内容为空"}
+    if not vault.is_enabled() and not _plaintext_secrets_allowed():
+        # Multi-column lines carry passwords/2FA; any proxy (row or pool) is also a secret.
+        if any(any(sep in line for sep in ("----", "\t", ",")) or (":" in line and not line.startswith("http")) for line in lines) or (req.proxy_pool_text or "").strip() or (req.proxy_server or "").strip():
+            return _plaintext_blocked_error()
 
     cat = req.category or "web"
     raw_url = (req.start_url or "").strip()
@@ -1463,6 +1615,9 @@ def export_profiles(req: ExportRequest):
 async def import_profiles_json(req: ImportJsonRequest):
     if vault.status()["locked"]:
         return _locked_error()
+    if not vault.is_enabled() and not _plaintext_secrets_allowed():
+        if any(isinstance(raw, dict) and _has_secret_fields(raw) for raw in req.profiles):
+            return _plaintext_blocked_error()
     async with profiles_lock:
         profiles = load_profiles()
         existing_by_id = {str(p["id"]): i for i, p in enumerate(profiles)}
@@ -1816,6 +1971,8 @@ def open_folder(path: Optional[str] = None, profile_id: Optional[str] = None, ki
 
 @app.post("/api/settings/update")
 def update_settings(settings: dict):
+    if isinstance(settings, dict) and "allow_plaintext_secrets" in settings:
+        settings = {**settings, "allow_plaintext_secrets": bool(settings.get("allow_plaintext_secrets"))}
     save_settings(settings)
     return {"success": True, "settings": load_settings()}
 

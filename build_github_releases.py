@@ -76,6 +76,7 @@ CLEAN_SETTINGS = {
     "browser_executable": "",
     "extensions_dir": "",
     "extra_launch_args": "",
+    "allow_plaintext_secrets": False,
 }
 
 

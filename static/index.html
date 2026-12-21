@@ -119,6 +119,10 @@
         <span style="font-size:12px; color:#fbbf24;">🔒 本地保险库已锁定（PBKDF2-HMAC-SHA256 保护中）。密码、2FA 密钥与代理凭据已隐藏，解锁后可查看与编辑。</span>
         <button class="btn btn-sm btn-primary" @click="openVaultModal('unlock')">🔓 输入主密码解锁</button>
       </div>
+      <div v-if="!vaultInfo.enabled && !appSettings.allow_plaintext_secrets" style="padding:9px 22px; background:rgba(56,189,248,0.10); border-bottom:1px solid rgba(56,189,248,0.30); display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <span style="font-size:12px; color:#7dd3fc;">🛡️ 本地保险库未启用：为防明文落盘，保存密码 / 2FA 密钥 / 代理凭据会被拒绝。请开启主密码加密，或在「系统设置」中显式勾选「允许明文保存敏感字段」。</span>
+        <button class="btn btn-sm btn-primary" @click="openVaultModal('setup')">🛡️ 开启主密码加密</button>
+      </div>
 
       <div v-if="sysInfo.loaded && !sysInfo.chrome_available" style="padding:9px 22px; background:var(--danger-soft); border-bottom:1px solid rgba(244,63,94,0.35); display:flex; align-items:center; justify-content:space-between;">
         <span style="font-size:12px; color:#fb7185;">⚠️ 未检测到 Chrome / Edge / Chromium 浏览器，请先安装浏览器或在“系统设置”中指定路径。</span>
@@ -442,6 +446,10 @@
                 <input v-model="appSettings.extra_launch_args" type="text" class="input-ctrl mono" placeholder="例如 --mute-audio --disable-notifications">
               </div>
             </div>
+            <label class="alert-box" style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input type="checkbox" class="chk" v-model="appSettings.allow_plaintext_secrets">
+              <span>允许在保险库未启用时明文保存敏感字段（密码 / 2FA / 代理凭据）。默认关闭：未开启加密时上述字段的保存会被拒绝。</span>
+            </label>
             <div style="display:flex; justify-content:flex-end; gap:8px;">
               <button class="btn btn-secondary" @click="openLogsFolder">打开日志目录</button>
               <button class="btn btn-primary" @click="saveAppSettings">保存设置</button>
@@ -465,7 +473,7 @@
               </div>
             </div>
             <div class="alert-box" :class="vaultInfo.enabled ? 'ok' : ''">
-              当前状态：<strong>{{ vaultInfo.locked ? '🔒 已加密（已锁定）' : (vaultInfo.enabled ? '🛡️ 已加密（已解锁）' : '🔓 未启用加密（明文 JSON 存储）') }}</strong>
+              当前状态：<strong>{{ vaultInfo.locked ? '🔒 已加密（已锁定）' : (vaultInfo.enabled ? '🛡️ 已加密（已解锁）' : (appSettings.allow_plaintext_secrets ? '🔓 未启用加密（已显式允许明文存储）' : '🛡️ 未启用加密（敏感字段保存已默认禁止）')) }}</strong>
             </div>
           </div>
 
@@ -476,6 +484,15 @@
               <div>Python 运行时：<span class="mono">{{ diagInfo.python_version || '-' }} ({{ diagInfo.python || '-' }})</span></div>
               <div>浏览器内核：<span class="mono" :style="{ color: diagInfo.chrome_available ? 'var(--accent)' : '#fb7185' }">{{ diagInfo.chrome_exe || '-' }}</span></div>
               <div>数据目录：<span class="mono">{{ diagInfo.profiles_dir || '-' }}</span></div>
+            </div>
+          </div>
+
+          <div class="panel-card panel-pad">
+            <h3 style="margin:0; font-size:15px;">本地 API Token（外部脚本调用 /api/* 用）</h3>
+            <p style="margin:4px 0 0; font-size:12px; color:var(--text-secondary);">每次启动随机生成；请求头 <code class="mono">X-MPBH-Token</code> 或 <code class="mono">Authorization: Bearer &lt;token&gt;</code> 携带。可用环境变量 <code class="mono">MPBH_API_TOKEN</code> 固定为自定义值。仅回环地址可用。</p>
+            <div style="display:flex; gap:8px;">
+              <input :value="API_TOKEN" type="text" readonly class="input-ctrl mono" style="flex:1;">
+              <button class="btn btn-secondary" @click="copyText(API_TOKEN, 'API Token')">复制</button>
             </div>
           </div>
         </template>
@@ -852,7 +869,7 @@
 
         const appSettings = reactive({
           default_proxy_mode: 'direct', default_proxy_server: '', auto_stagger_delay_ms: 1200,
-          default_landing_page: 'https://example.com', theme: 'dark', browser_executable: '', extensions_dir: '', extra_launch_args: ''
+          default_landing_page: 'https://example.com', theme: 'dark', browser_executable: '', extensions_dir: '', extra_launch_args: '', allow_plaintext_secrets: false
         });
 
         const isBatchLaunching = ref(false);
@@ -1278,7 +1295,7 @@
           tileRunningWindows, closeAllWindows, exportLiveCookies, onImportCookiesFile,
           batchLaunchSelected, batchCloseSelected, batchDeleteSelected, openBatchEditModal, submitBatchEdit, onBatchFileSelected, submitBatchImport,
           runExport, openExportWithSelected, downloadExportFile, onImportBackupFile, copyText, openProfilesFolder, openProfileFolder, openLogsFolder,
-          testCurrentProxy, testPlaygroundProxy, loadDiagnostics, saveAppSettings, formatTotp, getCatClass
+          testCurrentProxy, testPlaygroundProxy, loadDiagnostics, saveAppSettings, formatTotp, getCatClass, API_TOKEN
         };
       }
     }).mount('#app');
