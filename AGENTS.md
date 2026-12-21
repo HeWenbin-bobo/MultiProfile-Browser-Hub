@@ -85,7 +85,7 @@
 4. **本地 HTTP 请求走系统代理会失败**：`urllib` 默认读环境/系统代理，本地回环调用必须 `ProxyHandler({})`（见「关键实现事实」本地回环条目）。
 5. **`/static/*` 没有 no-cache 头**：`/` 与 `/test-env` 带 `_NO_CACHE_HEADERS`，但 CSS/JS 走 `StaticFiles`，改 `style.css` 不升 `?v=` 用户拿到旧样式。
 6. **`extra_launch_args` 的独立值 token 会被丢弃**：`shlex.split` 后只保留 `--` 开头的 token，写 `--mute-audio` 可以，`--foo bar` 的 `bar` 会丢。
-7. **Windows 检出会把 `.sh` / `.command` 变成 CRLF**（`core.autocrlf=true`）：仓库里是 LF，但工作区是 CRLF，`build_github_releases.py` 直接读工作区文件；在 Windows 上打 Linux/macOS 包前确认脚本为 LF。
+7. **Windows 检出会把 `.sh` / `.command` 变成 CRLF**（`core.autocrlf=true`）：仓库里是 LF，但工作区是 CRLF，`build_github_releases.py` 读工作区文件时曾直接打进 zip（bash 报 `\r: command not found`）；现已在 `_add_file` 里对 `.sh` / `.command` 强制归一为 LF，重建后需确认 zip 内脚本无 CRLF。
 8. **VBS 是 UTF-16LE**：编辑 `start_silent.vbs` / `create_desktop_shortcut.vbs` 不要转成 UTF-8。
 9. **前后端判据两份**：见「判据同源」表；改完 grep 两侧函数/常量名确认同步。
 10. **升版漏改前端 `?v=` 会让用户拿到旧样式，漏改 README 徽章会显示旧版本**：按「配置、版本与打包清单」逐处改。
@@ -106,7 +106,7 @@
 1. `python -m py_compile app_runner.py backend.py cdp_helper.py vault_crypto.py build_github_releases.py`（语法与编译）。
 2. 改 `static/index.html` / `static/test_env.html` 内联脚本后，用 Python 抽出最后一个 `<script>` 块写到临时文件，跑 `node --check <临时文件>`。
 3. 改后端/前端交互时启动冒烟：`pip install -r requirements.txt` 后 `python backend.py`（或 `PORT=9720 python backend.py`），`curl http://127.0.0.1:9720/api/health`，并在浏览器打开 `http://127.0.0.1:9720/` 走一遍受影响页面；改 CDP 注入时用配置窗口打开 `/test-env` 看检测结果。
-4. 改打包脚本时实际运行 `python build_github_releases.py` 并检查 `../releases/` 产物（需要 `../runtime` 才带 Windows 运行时，缺失时只打其余文件）。
+4. 改打包脚本时实际运行 `python build_github_releases.py` 并检查 `../releases/` 产物（需要 `../runtime` 才带 Windows 运行时，缺失时只打其余文件；zip 内 `.sh` / `.command` 必须为 LF，`_add_file` 已强制归一）。
 
 完成判据：上述命令有实际输出且通过；没跑过的项明确写「未验证」，不要写「应该没问题」。
 
@@ -117,6 +117,7 @@
 - 提交信息沿用现有风格：`<版本或类型>: <英文简述>`，例如 `v2.1.0: proxy pool 1-to-1 import, ...`、`docs: update screenshots`；标题下写清改了什么、为什么、验证方式与未验证项。
 - 文档与代码不一致时以代码为准并同步修正文档；用户可见能力、启动/部署变化同步 `README.md`（README 只保留定位、快速开始、主要入口与能力边界）。README 里的仓库地址必须是本仓 `HeWenbin-bobo/MultiProfile-Browser-Hub`，Releases 链接用完整 URL。
 - PR 正文用人和人说话的方式写清问题、原因、改法。
+- **发 Release**：版本号与 `APP_VERSION` / README 徽章一致（如 `v2.2.0`）；先 `git tag -a vX.Y.Z -m "..."` 再 `git push origin vX.Y.Z`；运行 `python build_github_releases.py` 生成 `../releases/` 三个 zip（需在仓外目录，不入库），用 GitHub API（`POST /repos/{owner}/{repo}/releases`，token 从 `git credential fill` 取，勿打印）创建 release 并上传 assets；注意 Windows zip 需要相邻的 `../runtime` 便携 Python 才含运行时，缺失时 zip 仅 ~0.15MB 属正常。
 
 ## 用户偏好
 

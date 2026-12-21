@@ -86,7 +86,12 @@ def _add_file(zf: zipfile.ZipFile, src: Path, arcname: str, executable: bool = F
     mode = 0o755 if executable else 0o644
     zi.external_attr = (stat.S_IFREG | mode) << 16
     zi.compress_type = zipfile.ZIP_DEFLATED
-    zf.writestr(zi, src.read_bytes())
+    data = src.read_bytes()
+    # Windows checkouts (core.autocrlf=true) turn .sh/.command into CRLF; a CRLF
+    # shebang breaks bash on Linux/macOS ("\r: command not found"). Always ship LF.
+    if src.suffix in (".sh", ".command"):
+        data = data.replace(b"\r\n", b"\n")
+    zf.writestr(zi, data)
 
 
 def _add_bytes(zf: zipfile.ZipFile, data: bytes, arcname: str):
