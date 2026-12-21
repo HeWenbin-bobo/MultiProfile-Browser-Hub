@@ -12,7 +12,7 @@
 
 | 路径 | 职责 | 注意 |
 |---|---|---|
-| `backend.py` | FastAPI 应用与全部 `/api/*` 路由；`APP_VERSION = "2.2.0"` | 单文件 1600+ 行，新增路由按现有分组放 |
+| `backend.py` | FastAPI 应用与全部 `/api/*` 路由；`APP_VERSION = "2.2.0"` | 单文件 ~2000 行，新增路由按现有分组放 |
 | `cdp_helper.py` | 纯标准库 RFC-6455 WebSocket 客户端、CDP 环境注入脚本、窗口平铺、Cookies 读写、代理测试 | 无第三方依赖 |
 | `vault_crypto.py` | `LocalVault`：PBKDF2-HMAC-SHA256(200k) + HMAC-CTR + HMAC-SHA256 认证加密 | 只加密 `password` / `twofa_secret` / `proxy_server` |
 | `app_runner.py` | 桌面启动器：选 Python/端口、起后端、开 Chrome `--app` 窗口、写日志 | 默认端口 9720，占用则 9720~9769 顺延；已有本应用实例则复用 |
@@ -23,6 +23,7 @@
 | `data/` | 运行态：`profiles.json`、`settings.json`、`vault.meta.json`、`profiles/profile_<id>/`、`logs/`、`app_ui_profile/` | 已被 `.gitignore` 忽略，绝不入库；测试/冒烟后清理生成物（`__pycache__/`、空的 `data/`） |
 | `docs/screenshots/` | README 引用的界面截图 | 截图更新后同步 README |
 | 启动脚本 | `start_*.{bat,sh,vbs}`、`Mac_Install_and_Start.command`、`install_windows.bat` | VBS 是 UTF-16LE；`.bat` 用 `chcp 65001`；`.sh` / `.command` 必须 LF |
+| 图标 | 根目录 `logo.ico`（Windows 快捷方式图标，`install_windows.bat` / `build_github_releases.py` 引用）；`static/app_icon.png`（页面 favicon / 侧边栏 logo / macOS `.app` 图标） | 不要新增重复副本（曾有过未引用的 `static/logo.ico`，已删除） |
 
 ## 硬约束
 
@@ -64,7 +65,7 @@
 
 - **便携路径**：`profiles.json` 里 `user_data_dir` 存相对路径 `data/profiles/profile_<id>`；绝对路径失效时 `_normalize_profile_paths` 重置回相对路径。不要写死盘符或用户目录。
 - **保险库与字段**：锁定状态下 `load_profiles()` 返回敏感字段为空并带 `_password_locked` / `_twofa_secret_locked` / `_proxy_server_locked` 标记；`TRANSIENT_PROFILE_KEYS` 必须包含所有计算字段和这些标记，否则会被写回 `profiles.json`。更新 `last_used` 等运行态字段用 `load_raw_profiles` + `save_raw_profiles`，不要走加解密路径。
-- **环境指纹**：`build_environment_script` 的种子由 `profile_id` 确定性派生（同 id 同指纹）；克隆会分配新 id 并重新随机 `environment`。注入脚本用 `Symbol.for('__mpbh_fn_guard_v2')` 挂在 `Function.prototype.toString` 上防重复注入，且不往 `window` 写任何全局标志（`Reflect.ownKeys(window)` 需保持干净）。
+- **环境指纹**：`build_environment_script` 的种子由 `profile_id` 确定性派生（同 id 同指纹）；克隆会分配新 id 并重新随机 `environment`。注入脚本是幂等的（重复注入无副作用），不往 `window` 写任何全局标志（`Reflect.ownKeys(window)` 需保持干净）。
 - **CDP 覆盖**：UA/Client Hints 用 `Emulation.setUserAgentOverride`；时区用 `Emulation.setTimezoneOverride`（仅当 `timezone != "Auto"`）；语言用 `Emulation.setLocaleOverride`（`lang` 第一项把 `-` 换成 `_`）。`maintain_cdp_environment` 在浏览器进程存活期间对每个新 page/iframe 会话生效。
 - **反检测注入（不要退回旧写法）**：注入脚本不再用 `Symbol.for('__mpbh_fn_guard_v2')` 挂在 `Function.prototype.toString` 上（`getOwnPropertySymbols` 可检出）；脚本本身幂等，重复注入无害。所有包装函数用 method shorthand（`getParameter() {}`）而非 `function()`，保证无自有 `prototype`、`toString` 返回 `[native code]`。`enumerateDevices` 返回对象用共享原型 + `WeakMap` 数据 + 原型 getter（`hasOwnProperty('deviceId') === false`）。CDP 侧**绝不发送 `Runtime.enable`**（经典自动化泄漏）；必须发 `Page.enable`，否则 `Page.addScriptToEvaluateOnNewDocument` 在导航时不生效；`Target.setAutoAttach` 用 `waitForDebuggerOnStart: True`，在 `prepare_target` 里先装覆盖再 `Runtime.runIfWaitingForDebugger`，随后补一次 `Runtime.evaluate` 覆盖已加载文档。启动参数带 `--disable-blink-features=AutomationControlled`。
 - **Canvas 加噪**：`getImageData` 原地微扰返回值；`toDataURL` / `toBlob` / `OffscreenCanvas.convertToBlob` 在离屏克隆上加噪，不污染原画布；超过 2048×2048 不加噪。
@@ -114,7 +115,7 @@
 - 只向 `origin`（`HeWenbin-bobo/MultiProfile-Browser-Hub`）推送；本仓没有上游 remote。
 - 未经明确确认不执行 `git commit/tag/push`；提交前看 `git status` 与 `git diff --cached`，确认没有 `data/`、`runtime*/`、`releases/`、`.omc/`、`.remember/`、日志或导出文件。
 - 提交信息沿用现有风格：`<版本或类型>: <英文简述>`，例如 `v2.1.0: proxy pool 1-to-1 import, ...`、`docs: update screenshots`；标题下写清改了什么、为什么、验证方式与未验证项。
-- 文档与代码不一致时以代码为准并同步修正文档；用户可见能力、启动/部署变化同步 `README.md`（README 只保留定位、快速开始、主要入口与能力边界）。
+- 文档与代码不一致时以代码为准并同步修正文档；用户可见能力、启动/部署变化同步 `README.md`（README 只保留定位、快速开始、主要入口与能力边界）。README 里的仓库地址必须是本仓 `HeWenbin-bobo/MultiProfile-Browser-Hub`，Releases 链接用完整 URL。
 - PR 正文用人和人说话的方式写清问题、原因、改法。
 
 ## 用户偏好

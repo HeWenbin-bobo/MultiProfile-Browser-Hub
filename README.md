@@ -33,6 +33,7 @@
   - **UA / Client Hints 与内核版本一致**：自动读取内核真实版本并重写 UA 与 UA-CH（品牌列表/GREASE/平台版本按 Chromium 算法生成），避免 UA 声称版本与 TLS/内核版本不一致。
   - **每配置独立启动参数 (`extra_args`)**：可为单个配置追加 `--fingerprint=<seed>`、`--fingerprint-tls-profile=chrome-<major>` 等参数，用于接入 Clearcote 等自带引擎级指纹/TLS persona 的 Chromium 内核。
   - **反检测注入加固**：去掉 `Function.prototype.toString` 上的自有 Symbol 守卫，所有包装函数改为无 `prototype` 的 method 形态，`enumerateDevices` 返回原型 getter，CDP 注入不再发送 `Runtime.enable`，并改为 `waitForDebuggerOnStart` 暂停后注入。
+- **v2.1.0 效率与运维增强**：
   - **代理池 1 对 1 批量分配 & 自动去重**：批量导入支持行内第 4 列附独立代理或粘贴代理池按序自动分配，并自动跳过重复项。
   - **一键多窗口网格平铺 (`Browser.setWindowBounds`) + 一键关闭全部窗口**：跨平台自动按屏幕尺寸将多开窗口平铺成 `2×2 / 3×2 / 3×3` 网格。
   - **批量修改扩展**：支持批量修改目标网址、时区、浏览器内核以及一键重新随机生成环境参数。
@@ -60,12 +61,27 @@
 
 ---
 
+## 主要功能
+
+- **多配置隔离**：每个配置独立 `--user-data-dir` 沙箱（Cookies / LocalStorage / IndexedDB / Cache / ServiceWorker 互不串联），可同时在线多个账号。
+- **独立代理与 WebRTC**：每配置独立 HTTP / HTTPS / SOCKS5 代理，`disable_non_proxied_udp` 防止 WebRTC 泄漏；内置代理连通性测试（出口 IP + 延迟）。
+- **协议级环境模拟**：CDP 原生 `Emulation.setTimezoneOverride` / `setLocaleOverride` / `setUserAgentOverride`（UA + Client Hints），UA 版本自动对齐所绑定的真实内核版本。
+- **应用层指纹一致性**：按配置确定性微扰 Canvas / WebGL / Audio / MediaDevices / ClientRects，`Function.prototype.toString` 原生伪装、无 `window` 全局残留；`/test-env` 离线自检页可逐项对比。
+- **单配置独立内核**：自动探测本机 Chrome / Edge / Brave / Chromium / Vivaldi，可为每个配置单独指定内核路径，支持 `extra_args` 传入 Clearcote 等内核的 `--fingerprint-*` / `--fingerprint-tls-profile` 参数。
+- **本地保险库加密**：PBKDF2-HMAC-SHA256 (200,000 次) + SHA256-CTR + HMAC-SHA256 Encrypt-then-MAC；加密 `password` / `twofa_secret` / `proxy_server`，支持锁定/解锁/修改主密码；未启用时默认拒绝明文保存敏感字段。
+- **2FA 令牌保险库**：纯本地离线 TOTP（pyotp 缺失时走内置 HMAC 兜底），列表实时倒计时、一键复制。
+- **批量与运维**：批量导入（`账号----密码----2FA----代理`、代理池 1 对 1 分配、自动去重）、批量启动/关闭/改配置/删除、JSON/文本导出与恢复、多窗口网格平铺、一键关闭全部、Chrome 扩展加载、多标签页启动、实时 CDP Cookies 导出/注入。
+- **本地 API 安全**：仅绑定 `127.0.0.1`；Host/Origin 回环校验；除 `/api/health` 外全部 `/api/*` 需 `X-MPBH-Token` 或 `Authorization: Bearer`（`MPBH_API_TOKEN` 可固定）；`/docs`、`/openapi.json` 关闭。
+- **便携与跨平台**：相对路径存储、自愈启动器（端口顺延 / 清理 `SingletonLock`）、Windows 便携 Python 运行时、macOS `.app` 生成、Linux 启动脚本；前端 100% 离线零 CDN。
+
+---
+
 ## 为什么选择 MultiProfile Browser Hub？
 
 | 对比维度 | MultiProfile Browser Hub v2.2 | 传统商业多开浏览器 | 普通开源脚本 |
 | :--- | :--- | :--- | :--- |
 | **安装包体积** | **Windows 完整免安装便携包仅 ~18.6 MB** | 通常 300 MB ~ 1 GB+ | 需自行装 Python / Node 及上百 MB 驱动 |
-| **隐私与数据安全** | **100% 本地离线 + 可选主密码加密保险库**，零云端上报 | 强制登录厂商账号，配置上传云端 | 多为明文 JSON，缺少保护 |
+| **隐私与数据安全** | **100% 本地离线 + 主密码加密保险库 + 明文敏感字段默认禁止 + 本地 API token 鉴权**，零云端上报 | 强制登录厂商账号，配置上传云端 | 多为明文 JSON，缺少保护 |
 | **使用成本** | **MIT 协议永久免费开源**，无环境数量限制 | 按环境数/团队人数按月订阅收费 | 免费但功能零散 |
 | **重装系统 / 跨机拷贝** | **全相对路径 + 自愈启动器**：自动修复路径、清理 `SingletonLock`、自动避开占用端口 | 依赖云端同步或重装客户端 | 拷到新电脑或重装系统后常报错 |
 | **底层 CDP 引擎** | **自研纯 Python 轻量 RFC-6455 CDP 引擎**，零 Playwright/Selenium 驱动依赖 | 私有魔改内核，更新慢、内存占用高 | 依赖重型自动化驱动 |
@@ -106,7 +122,7 @@
 ## 快速开始
 
 ### 方式一：下载 Releases 免安装压缩包（最推荐）
-直接前往右侧 **[Releases](../../releases)** 页面下载对应系统压缩包并完整解压：
+直接前往 **[Releases](https://github.com/HeWenbin-bobo/MultiProfile-Browser-Hub/releases)** 页面下载对应系统压缩包并完整解压：
 
 - **Windows (Win 10 / Win 11)**：
   1. 下载 `MultiProfile-Browser-Hub-Windows-Portable.zip`（**内置精简便携 Python 3.12 与全部依赖，无需安装 Python**）。
@@ -122,7 +138,7 @@
 
 ### 方式二：从源码运行
 ```bash
-git clone https://github.com/mapleleafpzw/MultiProfile-Browser-Hub.git
+git clone https://github.com/HeWenbin-bobo/MultiProfile-Browser-Hub.git
 cd MultiProfile-Browser-Hub
 python3 -m venv .venv
 # Windows: .venv\Scripts\activate
@@ -130,6 +146,18 @@ python3 -m venv .venv
 pip install -r requirements.txt
 python app_runner.py
 ```
+
+### 方式三：仅启动后端（headless / 外部脚本）
+```bash
+# 固定 API token（可选；不设则每次启动随机生成）
+MPBH_API_TOKEN=my-secret-token python backend.py
+# 然后：
+curl -H "X-MPBH-Token: my-secret-token" http://127.0.0.1:9720/api/health
+curl -H "Authorization: Bearer my-secret-token" http://127.0.0.1:9720/api/profiles
+```
+- 除 `/api/health` 外所有 `/api/*` 需要 token（`X-MPBH-Token` 或 `Authorization: Bearer`）；token 也可在面板「系统设置」页复制。
+- 首次启动且保险库未启用时，保存密码 / 2FA / 代理凭据会被默认拒绝：请在侧边栏开启「本地保险库」主密码加密，或在设置页显式勾选「允许明文保存敏感字段」。
+- 外部内核（可选）：把配置的「独立浏览器内核」指向 Clearcote 等自带引擎级指纹的 Chromium，并在「本配置附加启动参数」填 `--fingerprint=<seed> --fingerprint-platform=windows --fingerprint-tls-profile=chrome-<major>`（需先下载对应内核，如 [clearcote-browser releases](https://github.com/clearcotelabs/clearcote-browser/releases)）。
 
 ---
 
@@ -147,19 +175,31 @@ python app_runner.py
 **MultiProfile Browser Hub v2.2** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
 
 ### What's New in v2.2 / v2.1 / v2.0
+- **Local API Hardening (v2.2)**: wildcard CORS removed; loopback Host/Origin validation (anti DNS-rebinding / cross-origin reads); every `/api/*` except `/api/health` requires `X-MPBH-Token` or `Authorization: Bearer` (per-launch random token, `MPBH_API_TOKEN` to pin; copy from Settings); FastAPI `/docs`, `/redoc`, `/openapi.json` disabled; executable validation checks binary magic + Chromium resource files; `/api/open-folder` restricted to the app directory; master password min length 8; plaintext secrets refused unless the vault is enabled or `allow_plaintext_secrets` is explicitly checked.
+- **UA / Client Hints Coherent With Kernel Version (v2.2)**: the real browser version is detected and used for UA/UA-CH generation (Chromium brand-list/GREASE algorithm, platform version mapping).
+- **Per-Profile `extra_args` (v2.2)**: pass engine flags such as `--fingerprint=<seed>` or `--fingerprint-tls-profile=chrome-<major>` to external stealth Chromium builds (e.g. Clearcote).
+- **Stealth Injection Hardening (v2.2)**: no Symbol guard on `Function.prototype.toString`; method-shorthand wrappers without own `prototype`; prototype getters for `enumerateDevices`; no `Runtime.enable`; `waitForDebuggerOnStart` pause-and-patch; `--disable-blink-features=AutomationControlled`.
 - **Encrypted Local Vault (`vault_crypto.py`)**: Zero-dependency master-password encryption (`PBKDF2-HMAC-SHA256` 200k iterations + `SHA256-CTR` + `HMAC-SHA256` Encrypt-then-MAC) protecting stored passwords, TOTP 2FA secrets, and proxy credentials in `profiles.json`.
 - **Native CDP Timezone & Locale Overrides**: Uses Chromium's protocol-level `Emulation.setTimezoneOverride` and `Emulation.setLocaleOverride` alongside `Emulation.setUserAgentOverride` (with Client Hints).
 - **Full-Path Canvas, WebGL, MediaDevices & Native-Code Masking**: Patches `CanvasRenderingContext2D.prototype.getImageData` plus non-mutating offscreen export (`toDataURL` / `toBlob` / `OffscreenCanvas`), expands WebGL1/2 parameter consistency, adds deterministic `enumerateDevices()` & `ClientRects` micro-jitter, and masks overrides via `Function.prototype.toString` with zero visible global window flags.
 - **Per-Profile Browser Binary Selection**: Bind different installed Chromium-family binaries (Chrome, Edge, Brave, or custom-compiled Chromium) per profile.
-- **Local API Hardening**: loopback Host/Origin checks, per-launch `X-MPBH-Token`, executable validation, and a scoped `/api/open-folder`.
-- **UA / Client Hints Coherent With Kernel Version**: the real browser version is detected and used for UA/UA-CH generation (brand list, GREASE, platform version).
-- **Per-Profile `extra_args`**: pass engine flags such as `--fingerprint=<seed>` or `--fingerprint-tls-profile=chrome-<major>` to external stealth Chromium builds (e.g. Clearcote).
+- **v2.1 Operations**: proxy-pool 1-to-1 batch import & dedupe, grid window tiling (`Browser.setWindowBounds`) + close-all, batch edit, `--load-extension` & extra launch URLs, live CDP cookie export/import, vault password change, card-view parity.
 - **Built-In Offline Self-Test Page (`/test-env`)**: Launch any profile into `/test-env` to inspect live UA/Client Hints, timezone, locale, WebGL params, Canvas `toDataURL` + `getImageData` hashes, Audio hash, MediaDevices, and native-code masking checks.
+
+### Quick Start
+```bash
+git clone https://github.com/HeWenbin-bobo/MultiProfile-Browser-Hub.git
+cd MultiProfile-Browser-Hub
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python app_runner.py
+```
+Or backend only: `MPBH_API_TOKEN=my-secret-token python backend.py` (then call `/api/*` with `X-MPBH-Token` or `Authorization: Bearer`). The vault is optional; when disabled, saving passwords/2FA/proxy credentials is refused unless you explicitly enable "allow plaintext secrets" in Settings.
 
 ### Honest Architectural Boundaries
 - **True Engine-Level Isolation**: Per-profile `--user-data-dir` (Cookies, LocalStorage, Cache, IndexedDB) and per-profile HTTP/SOCKS5 proxy + WebRTC policy.
 - **Protocol & JS-Layer Isolation**: Timezone, locale, UA/Client Hints, Canvas, WebGL, Audio, MediaDevices, and ClientRects.
-- **Kernel/Network Boundary**: Profiles sharing the same stock Chromium binary share the same underlying TLS/JA3 handshake characteristics. Per-profile binary selection lets power users mix Chrome/Edge/Brave or custom Chromium builds; kernel-level anti-fingerprinting requires custom-compiled Chromium forks or TLS gateways.
+- **Kernel/Network Boundary**: Profiles sharing the same stock Chromium binary share the same underlying TLS/JA3 handshake characteristics; the project keeps UA/UA-CH version-coherent with the actual kernel. To present a different Chrome major, bind an external kernel with a TLS persona (e.g. Clearcote `--fingerprint-tls-profile=chrome-<major>` via per-profile `extra_args`) or use a MITM TLS proxy (custom CA trust not bundled).
 
 ### License
 [MIT License](LICENSE)
