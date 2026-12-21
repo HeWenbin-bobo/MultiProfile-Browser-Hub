@@ -19,6 +19,7 @@ from typing import Dict, Optional, Tuple
 
 ENC_PREFIX = "enc:v1:"
 PBKDF2_ITERS = 200_000
+MIN_MASTER_PASSWORD_LEN = 8
 
 
 def _derive_keys(master_password: str, salt: bytes) -> Tuple[bytes, bytes, bytes]:
@@ -101,8 +102,8 @@ class LocalVault:
         }
 
     def setup(self, master_password: str):
-        if len(master_password) < 4:
-            raise ValueError("主密码长度至少需要 4 个字符")
+        if len(master_password) < MIN_MASTER_PASSWORD_LEN:
+            raise ValueError(f"主密码长度至少需要 {MIN_MASTER_PASSWORD_LEN} 个字符")
         salt = os.urandom(16)
         enc_key, mac_key, verifier = _derive_keys(master_password, salt)
         meta = {

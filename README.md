@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.0）</strong><br/>
+  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.1）</strong><br/>
   <sub>Lightweight · Portable · Local Vault Encryption · Native CDP Overrides · Windows / macOS / Linux</sub>
 </p>
 
@@ -16,7 +16,7 @@
   <img alt="Offline UI" src="https://img.shields.io/badge/UI-100%25%20Offline%20Zero%20CDN-0d9488?style=flat-square" />
 </p>
 
-[中文说明](#中文说明) | [v2.0 核心升级](#v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
+[中文说明](#中文说明) | [v2.1 / v2.0 核心升级](#v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
 
 ---
 
@@ -29,6 +29,10 @@
 ## v2.1 / v2.0 核心升级
 
 - **✨ v2.1.0 效率与运维增强**：
+  - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` 鉴权；浏览器可执行文件启动前校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位。
+  - **UA / Client Hints 与内核版本一致**：自动读取内核真实版本并重写 UA 与 UA-CH（品牌列表/GREASE/平台版本按 Chromium 算法生成），避免 UA 声称版本与 TLS/内核版本不一致。
+  - **每配置独立启动参数 (`extra_args`)**：可为单个配置追加 `--fingerprint=<seed>`、`--fingerprint-tls-profile=chrome-<major>` 等参数，用于接入 Clearcote 等自带引擎级指纹/TLS persona 的 Chromium 内核。
+  - **反检测注入加固**：去掉 `Function.prototype.toString` 上的自有 Symbol 守卫，所有包装函数改为无 `prototype` 的 method 形态，`enumerateDevices` 返回原型 getter，CDP 注入不再发送 `Runtime.enable`，并改为 `waitForDebuggerOnStart` 暂停后注入。
   - **代理池 1 对 1 批量分配 & 自动去重**：批量导入支持行内第 4 列附独立代理或粘贴代理池按序自动分配，并自动跳过重复项。
   - **一键多窗口网格平铺 (`Browser.setWindowBounds`) + 一键关闭全部窗口**：跨平台自动按屏幕尺寸将多开窗口平铺成 `2×2 / 3×2 / 3×3` 网格。
   - **批量修改扩展**：支持批量修改目标网址、时区、浏览器内核以及一键重新随机生成环境参数。
@@ -58,7 +62,7 @@
 
 ## 为什么选择 MultiProfile Browser Hub？
 
-| 对比维度 | MultiProfile Browser Hub v2.0 | 传统商业多开浏览器 | 普通开源脚本 |
+| 对比维度 | MultiProfile Browser Hub v2.1 | 传统商业多开浏览器 | 普通开源脚本 |
 | :--- | :--- | :--- | :--- |
 | **安装包体积** | **Windows 完整免安装便携包仅 ~18.6 MB** | 通常 300 MB ~ 1 GB+ | 需自行装 Python / Node 及上百 MB 驱动 |
 | **隐私与数据安全** | **100% 本地离线 + 可选主密码加密保险库**，零云端上报 | 强制登录厂商账号，配置上传云端 | 多为明文 JSON，缺少保护 |
@@ -79,13 +83,13 @@
 | **网络出口与 WebRTC** | 单环境独立 HTTP/SOCKS5 代理 + `disable_non_proxied_udp` | **进程级真隔离**：配合不同代理 IP 可隔离出口 IP 与局域网 WebRTC IP 泄漏 |
 | **时区 / 语言 / UA-CH** | 原生 CDP `Emulation.setTimezoneOverride` / `setLocaleOverride` / `setUserAgentOverride` | **协议级隔离**：由 Chromium ICU/网络层原生生效 |
 | **Canvas / WebGL / Audio / MediaDevices / ClientRects** | 启动期 CDP 注入 + `Function.prototype.toString` 原生伪装 | **应用层确定性微扰**：适用于常见前端指纹采集测试与隐私防护；但本质仍运行在标准 Chromium 内核之上 |
-| **TLS / JA3 / HTTP2 指纹与底层 C++ 内核特征** | 取决于所绑定的 Chromium 可执行文件本身 | **物理边界**：标准 Chrome 同一二进制共享相同 TLS/JA3 握手特征。本项目支持**单配置绑定不同内核路径**（如 Chrome / Edge / Brave 或自编译 Chromium），但若面向极高强度的商业级内核风控对抗，仍需定制编译 Chromium C++ 内核或 TLS 代理网关 |
+| **TLS / JA3 / HTTP2 指纹与底层 C++ 内核特征** | 取决于所绑定的 Chromium 可执行文件本身 | **物理边界**：标准 Chrome 同一二进制共享相同 TLS/JA3 握手特征；本项目保持 UA/UA-CH 与内核版本一致，因此标准 Chrome/Edge 的 TLS 指纹与其版本天然一致。若要伪装成其它 Chrome 大版本，可绑定自带 TLS persona 的内核（如 Clearcote `--fingerprint-tls-profile=chrome-<major>`，通过每配置 `extra_args` 传入），或使用 MITM TLS 代理（需信任自签 CA，本项目不内置） |
 
 ---
 
 ## 界面预览
 
-### 深邃暗夜工作台（v2.0 · 含本地加密保险库状态与一键自检入口）
+### 深邃暗夜工作台（v2.1 · 含本地加密保险库状态与一键自检入口）
 ![Workspace Dark](docs/screenshots/workspace-dark.png)
 
 ### 简约明亮主题（一键切换）
@@ -140,13 +144,16 @@ python app_runner.py
 
 ## English
 
-**MultiProfile Browser Hub v2.0** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
+**MultiProfile Browser Hub v2.1** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
 
-### What's New in v2.0
+### What's New in v2.1 / v2.0
 - **Encrypted Local Vault (`vault_crypto.py`)**: Zero-dependency master-password encryption (`PBKDF2-HMAC-SHA256` 200k iterations + `SHA256-CTR` + `HMAC-SHA256` Encrypt-then-MAC) protecting stored passwords, TOTP 2FA secrets, and proxy credentials in `profiles.json`.
 - **Native CDP Timezone & Locale Overrides**: Uses Chromium's protocol-level `Emulation.setTimezoneOverride` and `Emulation.setLocaleOverride` alongside `Emulation.setUserAgentOverride` (with Client Hints).
 - **Full-Path Canvas, WebGL, MediaDevices & Native-Code Masking**: Patches `CanvasRenderingContext2D.prototype.getImageData` plus non-mutating offscreen export (`toDataURL` / `toBlob` / `OffscreenCanvas`), expands WebGL1/2 parameter consistency, adds deterministic `enumerateDevices()` & `ClientRects` micro-jitter, and masks overrides via `Function.prototype.toString` with zero visible global window flags.
 - **Per-Profile Browser Binary Selection**: Bind different installed Chromium-family binaries (Chrome, Edge, Brave, or custom-compiled Chromium) per profile.
+- **Local API Hardening**: loopback Host/Origin checks, per-launch `X-MPBH-Token`, executable validation, and a scoped `/api/open-folder`.
+- **UA / Client Hints Coherent With Kernel Version**: the real browser version is detected and used for UA/UA-CH generation (brand list, GREASE, platform version).
+- **Per-Profile `extra_args`**: pass engine flags such as `--fingerprint=<seed>` or `--fingerprint-tls-profile=chrome-<major>` to external stealth Chromium builds (e.g. Clearcote).
 - **Built-In Offline Self-Test Page (`/test-env`)**: Launch any profile into `/test-env` to inspect live UA/Client Hints, timezone, locale, WebGL params, Canvas `toDataURL` + `getImageData` hashes, Audio hash, MediaDevices, and native-code masking checks.
 
 ### Honest Architectural Boundaries

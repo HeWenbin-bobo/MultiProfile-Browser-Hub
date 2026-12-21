@@ -286,6 +286,40 @@
       if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
         allOk = checkNative('MediaDevices.enumerateDevices', navigator.mediaDevices.enumerateDevices) && allOk;
       }
+
+      // Function-shape checks: native methods have no own "prototype" and no own symbols.
+      const shapeOk = (fn) => !Object.prototype.hasOwnProperty.call(fn, 'prototype') && Object.getOwnPropertySymbols(fn).length === 0;
+      const checkShape = (label, fn) => {
+        const ok = shapeOk(fn);
+        allOk = allOk && ok;
+        checks.push([label + ' 形态', ok ? '无 prototype / 无自有 Symbol' : '存在 prototype 或自有 Symbol', { cls: ok ? 'pass' : 'fail', text: ok ? 'PASS' : 'FAIL' }]);
+      };
+      checkShape('Function.prototype.toString', Function.prototype.toString);
+      checkShape('Canvas.toDataURL', HTMLCanvasElement.prototype.toDataURL);
+      checkShape('Canvas2D.getImageData', CanvasRenderingContext2D.prototype.getImageData);
+      if (typeof WebGLRenderingContext !== 'undefined') {
+        checkShape('WebGL.getParameter', WebGLRenderingContext.prototype.getParameter);
+      }
+      if (platGetter) checkShape('Navigator.platform getter', platGetter);
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        checkShape('MediaDevices.enumerateDevices', navigator.mediaDevices.enumerateDevices);
+      }
+
+      // MediaDeviceInfo descriptor check: deviceId should live on the prototype as a getter.
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const d0 = devs[0];
+          const ownDesc = d0 ? Object.getOwnPropertyDescriptor(d0, 'deviceId') : null;
+          const protoDesc = d0 ? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(d0), 'deviceId') : null;
+          const descOk = !!protoDesc && typeof protoDesc.get === 'function' && !ownDesc;
+          allOk = allOk && descOk;
+          checks.push(['MediaDeviceInfo.deviceId 描述符', descOk ? '原型 getter（与原生一致）' : (ownDesc ? '自有数据属性（可被识别）' : '未检测到'), { cls: descOk ? 'pass' : 'fail', text: descOk ? 'PASS' : 'FAIL' }]);
+        } catch (e) {
+          checks.push(['MediaDeviceInfo.deviceId 描述符', String(e), { cls: 'warn', text: 'N/A' }]);
+        }
+      }
+
       const leakedKeys = Reflect.ownKeys(window).filter(k => String(k).includes('mpbh'));
       const noLeak = leakedKeys.length === 0;
       allOk = allOk && noLeak;

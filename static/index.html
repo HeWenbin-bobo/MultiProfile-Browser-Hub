@@ -610,6 +610,10 @@
               <label class="field-label">独立 Chrome 扩展目录（留空则继承全局扩展目录）</label>
               <input v-model="editForm.extensions_dir" type="text" class="input-ctrl mono" placeholder="留空不加载">
             </div>
+            <div>
+              <label class="field-label">本配置附加启动参数（仅 -- 开头，空格分隔；如 Clearcote: --fingerprint=seed-1 --fingerprint-platform=windows --fingerprint-tls-profile=chrome-151）</label>
+              <input v-model="editForm.extra_args" type="text" class="input-ctrl mono" placeholder="例如 --fingerprint=my-seed --fingerprint-tls-profile=chrome-151">
+            </div>
             <div><label class="field-label">User-Agent</label><textarea v-model="editForm.environment.ua" rows="2" class="textarea-ctrl mono" style="font-size:11px;"></textarea></div>
             <div class="form-grid-2">
               <label class="alert-box" style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" class="chk" v-model="editForm.environment.canvas_noise"><span>Canvas (getImageData + 导出) 微扰</span></label>
@@ -752,7 +756,7 @@
           </div>
           <div>
             <label class="field-label">{{ vaultModal.mode === 'change' ? '新主密码' : '主密码' }}</label>
-            <input v-model="vaultModal.password" @keyup.enter="submitVaultAction" type="password" class="input-ctrl mono" placeholder="至少 4 位字符">
+            <input v-model="vaultModal.password" @keyup.enter="submitVaultAction" type="password" class="input-ctrl mono" placeholder="至少 8 位字符">
           </div>
           <div v-if="vaultModal.mode === 'setup' || vaultModal.mode === 'change'">
             <label class="field-label">确认{{ vaultModal.mode === 'change' ? '新' : '' }}主密码</label>
@@ -793,6 +797,17 @@
 
   <script>
     const { createApp, ref, reactive, computed, onMounted } = Vue;
+    const API_TOKEN = "__MPBH_API_TOKEN__";
+    const _nativeFetch = window.fetch.bind(window);
+    window.fetch = (input, init = {}) => {
+      const url = typeof input === "string" ? input : (input && input.url) || "";
+      if (url.startsWith("/api/") && url !== "/api/health") {
+        const headers = new Headers(init.headers || {});
+        headers.set("X-MPBH-Token", API_TOKEN);
+        init = { ...init, headers };
+      }
+      return _nativeFetch(input, init);
+    };
     createApp({
       setup() {
         const activeSection = ref('environments');
@@ -805,7 +820,7 @@
         const viewMode = ref('table');
         const showPwdMap = reactive({});
         const launchingMap = reactive({});
-        const sysInfo = reactive({ loaded: false, os: '', chrome_available: true });
+        const sysInfo = reactive({ loaded: false, os: '', chrome_available: true, chrome_version: '' });
         const diagInfo = reactive({});
         const vaultInfo = reactive({ enabled: false, unlocked: true, locked: false });
         const detectedBrowsers = ref([]);
@@ -817,7 +832,7 @@
         const modalTotpPreview = reactive({ code: '', remaining: 0 });
         const editForm = reactive({
           id: null, name: '', group: '默认', category: 'web', start_url: 'https://example.com',
-          username: '', password: '', twofa_secret: '', proxy_mode: 'direct', proxy_server: '', browser_executable: '', extensions_dir: '', extra_urls: '', notes: '',
+          username: '', password: '', twofa_secret: '', proxy_mode: 'direct', proxy_server: '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', notes: '',
           environment: { os: 'Windows', ua: '', screen: '1920x1080', lang: 'en-US,en;q=0.9', timezone: 'Auto', webgl_vendor: 'Google Inc. (NVIDIA)', canvas_noise: true, audio_noise: true, webrtc: 'disable_non_proxied_udp' }
         });
 
@@ -912,6 +927,7 @@
             const data = await (await fetch('/api/status')).json();
             if (data.success) {
               sysInfo.loaded = true; sysInfo.os = data.os; sysInfo.chrome_available = data.chrome_available;
+              sysInfo.chrome_version = data.chrome_version || '';
               if (data.vault) Object.assign(vaultInfo, data.vault);
               if (Array.isArray(data.detected_browsers)) detectedBrowsers.value = data.detected_browsers;
               if (Array.isArray(data.timezones) && data.timezones.length) timezonePresets.value = data.timezones;
@@ -1012,6 +1028,11 @@
         };
         const toggleSelectAll = () => { selectedIds.value = isAllSelected.value ? [] : filteredProfiles.value.map(p => p.id); };
         const defaultHostOs = () => (sysInfo.os === 'Darwin' ? 'Mac' : 'Windows');
+        // Keep the UA's Chrome version equal to the real kernel version (UA-vs-TLS mismatch is detectable).
+        const kernelUaVersion = () => sysInfo.chrome_version || '131.0.0.0';
+        const buildUaForOs = (os) => os === 'Mac'
+          ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${kernelUaVersion()} Safari/537.36`
+          : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${kernelUaVersion()} Safari/537.36`;
 
         const openCreateModal = () => {
           const hostOs = defaultHostOs();
@@ -1019,12 +1040,10 @@
           Object.assign(editForm, {
             id: null, name: `Profile-${Date.now().toString().slice(-4)}`, group: '默认', category: 'web',
             start_url: appSettings.default_landing_page || 'https://example.com', username: '', password: '', twofa_secret: '',
-            proxy_mode: appSettings.default_proxy_mode || 'direct', proxy_server: appSettings.default_proxy_server || '', browser_executable: '', extensions_dir: '', extra_urls: '', notes: '',
+            proxy_mode: appSettings.default_proxy_mode || 'direct', proxy_server: appSettings.default_proxy_server || '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', notes: '',
             environment: {
               os: hostOs,
-              ua: hostOs === 'Mac'
-                ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-                : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              ua: buildUaForOs(hostOs),
               screen: '1920x1080', lang: 'en-US,en;q=0.9', timezone: 'Auto', webgl_vendor: hostOs === 'Mac' ? 'Google Inc. (Apple M2)' : 'Google Inc. (NVIDIA)',
               canvas_noise: true, audio_noise: true, webrtc: 'disable_non_proxied_udp'
             }
@@ -1040,7 +1059,7 @@
           Object.assign(editForm, {
             id: p.id, name: p.name, group: p.group || '默认', category: p.category || 'web', start_url: p.start_url || 'https://example.com',
             username: p.username || '', password: p.password || '', twofa_secret: p.twofa_secret || '',
-            proxy_mode: p.proxy_mode || 'direct', proxy_server: p.proxy_server || '', browser_executable: p.browser_executable || '', extensions_dir: p.extensions_dir || '', extra_urls: p.extra_urls || '', notes: p.notes || '',
+            proxy_mode: p.proxy_mode || 'direct', proxy_server: p.proxy_server || '', browser_executable: p.browser_executable || '', extensions_dir: p.extensions_dir || '', extra_urls: p.extra_urls || '', extra_args: p.extra_args || '', notes: p.notes || '',
             environment: envCopy
           });
           editTab.value = 'basic'; showEditModal.value = true; previewEditTotp();
@@ -1066,18 +1085,12 @@
         };
 
         const onEnvOsChange = () => {
-          editForm.environment.ua = editForm.environment.os === 'Mac'
-            ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.92 Safari/537.36'
-            : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.92 Safari/537.36';
+          editForm.environment.ua = buildUaForOs(editForm.environment.os);
         };
 
         const randomizeEnv = () => {
           const screens = ['1920x1080', '1440x900', '1536x864', '2560x1440'];
-          const vers = ['128.0.6613.138', '129.0.6668.100', '130.0.6723.92', '131.0.6778.86'];
-          const v = vers[Math.floor(Math.random() * vers.length)];
-          editForm.environment.ua = editForm.environment.os === 'Mac'
-            ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36`
-            : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36`;
+          editForm.environment.ua = buildUaForOs(editForm.environment.os);
           editForm.environment.screen = screens[Math.floor(Math.random() * screens.length)];
           showToast('已随机生成新环境参数', 'info', 1500);
         };

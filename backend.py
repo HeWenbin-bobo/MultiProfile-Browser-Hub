@@ -14,11 +14,14 @@ Open-source multi-profile Chromium workspace manager (Windows / macOS / Linux):
 """
 
 import asyncio
+import hmac
 import json
 import math
 import os
 import platform
 import random
+import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -33,8 +36,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, Query, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -48,7 +50,7 @@ from cdp_helper import (
     test_proxy_connectivity,
     tile_browser_window_via_cdp,
 )
-from vault_crypto import LocalVault
+from vault_crypto import LocalVault, MIN_MASTER_PASSWORD_LEN
 
 try:
     import pyotp
@@ -110,13 +112,53 @@ TRANSIENT_PROFILE_KEYS = {
 # ----------------- FastAPI Init -----------------
 app = FastAPI(title="MultiProfile Browser Hub", version=APP_VERSION)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Local API hardening:
+# - No wildcard CORS: only the bundled UI (same origin, loopback host) is allowed.
+# - Host header must be a loopback name (blocks DNS rebinding to 127.0.0.1).
+# - Origin header, when present, must be a loopback http origin.
+# - Every /api/* call except /api/health must carry the per-launch random token,
+#   which is injected into the served index.html (see get_workbench).
+API_TOKEN = os.environ.get("MPBH_API_TOKEN") or secrets.token_urlsafe(32)
+_API_TOKEN_HEADER = "x-mpbh-token"
+_LOOPBACK_HOSTNAMES = {"127.0.0.1", "localhost", "::1"}
+
+
+def _is_loopback_host(host_header: str) -> bool:
+    host = (host_header or "").strip()
+    if not host:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(f"//{host}")
+    except ValueError:
+        return False
+    return (parsed.hostname or "").lower() in _LOOPBACK_HOSTNAMES
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    return parsed.scheme == "http" and (parsed.hostname or "").lower() in _LOOPBACK_HOSTNAMES
+
+
+@app.middleware("http")
+async def local_api_guard(request: Request, call_next):
+    if not _is_loopback_host(request.headers.get("host", "")):
+        return JSONResponse({"success": False, "error": "Forbidden host"}, status_code=403)
+    origin = request.headers.get("origin")
+    if origin and not _is_loopback_origin(origin):
+        return JSONResponse({"success": False, "error": "Forbidden origin"}, status_code=403)
+    path = request.url.path
+    if path.startswith("/api/") and path != "/api/health":
+        supplied = request.headers.get(_API_TOKEN_HEADER, "")
+        if not hmac.compare_digest(supplied.encode("utf-8", "replace"), API_TOKEN.encode("utf-8")):
+            return JSONResponse({"success": False, "error": "Missing or invalid API token"}, status_code=401)
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return response
+
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -256,6 +298,43 @@ def detect_installed_browsers() -> List[Dict[str, str]]:
     return found
 
 
+_CHROMIUM_BINARY_NAMES = {
+    "chrome",
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "google chrome",
+    "msedge",
+    "microsoft-edge",
+    "microsoft-edge-stable",
+    "microsoft edge",
+    "brave",
+    "brave-browser",
+    "brave browser",
+    "vivaldi",
+    "vivaldi-stable",
+    "arc",
+}
+
+
+def _is_chromium_executable(path: str) -> bool:
+    """Reject non-browser executables (e.g. cmd.exe / sh / python.exe) when launching a profile."""
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return False
+        name = p.name.lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        if name in _CHROMIUM_BINARY_NAMES:
+            return True
+        # Self-compiled / versioned Chromium builds (e.g. chrome, chromium-123, msedge-beta).
+        return name.startswith(("chrome", "chromium", "msedge", "brave", "vivaldi"))
+    except OSError:
+        return False
+
+
 def get_chrome_exe(custom_path: Optional[str] = None) -> str:
     """Detect installed Chromium-based browser across Windows, macOS, and Linux."""
     if not custom_path:
@@ -265,6 +344,76 @@ def get_chrome_exe(custom_path: Optional[str] = None) -> str:
 
     detected = detect_installed_browsers()
     return detected[0]["path"] if detected else ""
+
+
+_BROWSER_VERSION_CACHE: Dict[str, tuple] = {}
+
+
+def detect_browser_version(exe_path: str) -> str:
+    """Return the real full version (e.g. 158.0.8127.108) of a Chromium binary.
+
+    Runs `<exe> --version` once per binary mtime so generated UAs can match the
+    kernel that actually sends the TLS ClientHello (UA-vs-TLS version mismatch
+    is a known bot-detection signal).
+    """
+    if not exe_path:
+        return ""
+    try:
+        mtime = os.path.getmtime(exe_path)
+    except OSError:
+        return ""
+    cached = _BROWSER_VERSION_CACHE.get(exe_path)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    version = ""
+    try:
+        kwargs: Dict[str, Any] = {"capture_output": True, "text": True, "timeout": 5}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        res = subprocess.run([exe_path, "--version"], **kwargs)
+        m = re.search(r"(\d+\.\d+\.\d+\.\d+)", (res.stdout or "") + " " + (res.stderr or ""))
+        if m:
+            version = m.group(1)
+    except Exception:
+        version = ""
+    if not version:
+        # Some builds (e.g. Clearcote) launch a full browser on --version and hang;
+        # fall back to the versioned manifest shipped next to the executable.
+        try:
+            for entry in os.listdir(os.path.dirname(exe_path)):
+                m = re.fullmatch(r"(\d+\.\d+\.\d+\.\d+)\.manifest", entry)
+                if m:
+                    version = m.group(1)
+                    break
+        except OSError:
+            pass
+    _BROWSER_VERSION_CACHE[exe_path] = (mtime, version)
+    return version
+
+
+def ua_for_kernel(os_type: str, version: str) -> str:
+    """Build a UA string whose Chrome version equals the real kernel version."""
+    if not version:
+        return ""
+    if os_type == "Mac":
+        return (
+            f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+            f"(KHTML, like Gecko) Chrome/{version} Safari/537.36"
+        )
+    return (
+        f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{version} Safari/537.36"
+    )
+
+
+def host_build_number() -> str:
+    """Windows build number (e.g. 26100) for UA-CH platformVersion; empty elsewhere."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        return str(platform.win32_ver()[1]).split(".")[-1]
+    except Exception:
+        return ""
 
 
 # ----------------- Models -----------------
@@ -299,6 +448,7 @@ class ProfileItem(BaseModel):
     browser_executable: Optional[str] = ""
     extensions_dir: Optional[str] = ""
     extra_urls: Optional[str] = ""
+    extra_args: Optional[str] = ""
     environment: Optional[EnvironmentConfig] = None
     user_data_dir: Optional[str] = ""
     notes: Optional[str] = ""
@@ -410,21 +560,36 @@ def default_os_for_host() -> str:
     return "Mac" if sys.platform == "darwin" else "Windows"
 
 
-def generate_random_environment(os_type: str = "Auto") -> EnvironmentConfig:
+def _default_kernel_version() -> str:
+    """Version of the default browser kernel, used to keep generated UAs coherent."""
+    try:
+        exe = get_chrome_exe("")
+        return detect_browser_version(exe) if exe else ""
+    except Exception:
+        return ""
+
+
+def generate_random_environment(os_type: str = "Auto", browser_version: str = "") -> EnvironmentConfig:
     if os_type in ("Auto", "", None):
         os_type = default_os_for_host()
     elif os_type == "Random":
         os_type = random.choice(["Windows", "Mac"])
 
     screens = ["1920x1080", "1920x1080", "1440x900", "1536x864", "1680x1050", "2560x1440"]
-    chrome_versions = [
-        "129.0.6668.100",
-        "130.0.6723.92",
-        "131.0.6778.86",
-        "132.0.6834.110",
-        "133.0.6943.54",
-    ]
-    ver = random.choice(chrome_versions)
+    # Prefer the real kernel version so UA / UA-CH / TLS ClientHello agree on one version.
+    if not browser_version:
+        browser_version = _default_kernel_version()
+    if browser_version:
+        ver = browser_version
+    else:
+        chrome_versions = [
+            "129.0.6668.100",
+            "130.0.6723.92",
+            "131.0.6778.86",
+            "132.0.6834.110",
+            "133.0.6943.54",
+        ]
+        ver = random.choice(chrome_versions)
 
     if os_type == "Mac":
         ua = (
@@ -742,8 +907,11 @@ _NO_CACHE_HEADERS = {
 def get_workbench():
     index_path = STATIC_DIR / "index.html"
     if index_path.exists():
-        return FileResponse(index_path, headers=_NO_CACHE_HEADERS)
-    return HTMLResponse("<h2>MultiProfile Browser Hub v2.0 is ready.</h2>")
+        # Inject the per-launch API token into the UI shell so every /api/* fetch can authenticate.
+        html = index_path.read_text(encoding="utf-8")
+        html = html.replace("__MPBH_API_TOKEN__", json.dumps(API_TOKEN)[1:-1])
+        return HTMLResponse(html, headers=_NO_CACHE_HEADERS)
+    return HTMLResponse("<h2>MultiProfile Browser Hub v2.1 is ready.</h2>")
 
 
 @app.get("/test-env")
@@ -825,8 +993,8 @@ async def disable_vault(req: VaultPasswordRequest):
 async def change_vault_password(req: VaultChangePasswordRequest):
     if not vault.is_enabled():
         return {"success": False, "error": "尚未启用保险库加密，请先开启主密码加密"}
-    if len(req.new_password or "") < 4:
-        return {"success": False, "error": "新主密码长度至少需要 4 个字符"}
+    if len(req.new_password or "") < MIN_MASTER_PASSWORD_LEN:
+        return {"success": False, "error": f"新主密码长度至少需要 {MIN_MASTER_PASSWORD_LEN} 个字符"}
     if not vault.unlock(req.old_password):
         return {"success": False, "error": "原主密码不正确"}
     async with profiles_lock:
@@ -868,6 +1036,7 @@ def get_system_status():
         "active_windows": active_count,
         "chrome_exe": chrome_exe,
         "chrome_available": bool(chrome_exe),
+        "chrome_version": detect_browser_version(chrome_exe) if chrome_exe else "",
         "detected_browsers": detected,
         "timezones": TIMEZONE_PRESETS,
         "profiles_dir": str(PROFILES_DIR.resolve()),
@@ -894,6 +1063,7 @@ def get_system_diagnostics():
         "logs_dir": str(LOGS_DIR.resolve()),
         "chrome_exe": chrome_exe or "未检测到 Chrome / Edge / Chromium",
         "chrome_available": bool(chrome_exe),
+        "chrome_version": detect_browser_version(chrome_exe) if chrome_exe else "",
         "detected_browsers": detect_installed_browsers(),
         "pyotp_mode": "pyotp" if pyotp else "builtin-hmac",
         "vault": vault.status(),
@@ -948,6 +1118,7 @@ async def add_profile(req: ProfileItem):
             "browser_executable": (req.browser_executable or "").strip(),
             "extensions_dir": (req.extensions_dir or "").strip(),
             "extra_urls": (req.extra_urls or "").strip(),
+            "extra_args": (req.extra_args or "").strip(),
             "environment": env_cfg,
             "user_data_dir": rel_dir,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1012,6 +1183,7 @@ async def update_profile(req: ProfileItem):
                 p["browser_executable"] = (req.browser_executable or "").strip()
                 p["extensions_dir"] = (req.extensions_dir or "").strip()
                 p["extra_urls"] = (req.extra_urls or "").strip()
+                p["extra_args"] = (req.extra_args or "").strip()
                 p["notes"] = req.notes or ""
                 if req.environment:
                     p["environment"] = req.environment.model_dump()
@@ -1241,6 +1413,7 @@ async def batch_import(req: BatchImportRequest):
                 "browser_executable": "",
                 "extensions_dir": "",
                 "extra_urls": "",
+                "extra_args": "",
                 "environment": generate_random_environment(req.os_type or "Auto").model_dump(),
                 "user_data_dir": rel_dir,
                 "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1376,18 +1549,27 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
             "success": False,
             "error": "未检测到 Chrome / Edge / Chromium 浏览器，请在全局设置中指定浏览器路径或先安装 Chrome / Edge。",
         }
+    if not _is_chromium_executable(chrome_exe):
+        return {"success": False, "error": f"浏览器路径无效（不是 Chrome / Edge / Chromium 可执行文件）: {chrome_exe}"}
 
     p_dir = get_profile_data_dir(pid_str, profile.get("user_data_dir"))
     clean_profile_locks(p_dir)
     port = allocate_debug_port(9400)
 
-    env_cfg: dict = profile.get("environment") or {}
+    env_cfg: dict = dict(profile.get("environment") or {})
+    # Coherence: the UA version must equal the real kernel version, otherwise
+    # the TLS ClientHello / UA-CH reveal a version mismatch.
+    kernel_version = detect_browser_version(chrome_exe)
+    if kernel_version and env_cfg.get("ua"):
+        env_cfg["ua"] = re.sub(r"Chrome/[\d.]+", f"Chrome/{kernel_version}", env_cfg["ua"])
+    env_cfg["host_build"] = host_build_number()
     cmd = [
         chrome_exe,
         f"--user-data-dir={p_dir}",
         f"--remote-debugging-port={port}",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-blink-features=AutomationControlled",
     ]
 
     screen_size = env_cfg.get("screen", "1920x1080")
@@ -1424,6 +1606,18 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
     if extra_args_raw:
         try:
             for tok in shlex.split(extra_args_raw, posix=(sys.platform != "win32")):
+                if tok.startswith("--"):
+                    cmd.append(tok)
+        except Exception:
+            pass
+
+    # Per-profile extra args (e.g. Clearcote/Moltskin switches such as
+    # --fingerprint=<seed> --fingerprint-tls-profile=chrome-151). Same rule:
+    # only tokens starting with "--" are forwarded.
+    profile_extra_args = (profile.get("extra_args") or "").strip()
+    if profile_extra_args:
+        try:
+            for tok in shlex.split(profile_extra_args, posix=(sys.platform != "win32")):
                 if tok.startswith("--"):
                     cmd.append(tok)
         except Exception:
@@ -1597,9 +1791,13 @@ def open_folder(path: Optional[str] = None, profile_id: Optional[str] = None, ki
         prof = next((p for p in profiles if str(p["id"]) == str(profile_id)), None)
         target = get_profile_data_dir(profile_id, prof.get("user_data_dir") if prof else "")
     elif path:
-        target = (APP_DIR / path.replace("\\", "/")).resolve() if not _is_abs_path(path) else Path(path)
-        if not target.exists():
-            target = PROFILES_DIR
+        # Only allow opening directories inside the app directory; reject arbitrary absolute paths.
+        raw = path.replace("\\", "/")
+        candidate = Path(raw) if _is_abs_path(raw) else (APP_DIR / raw)
+        resolved = candidate.resolve()
+        if resolved != APP_DIR and APP_DIR not in resolved.parents:
+            return {"success": False, "error": "只允许打开应用目录内的文件夹"}
+        target = resolved if resolved.exists() else PROFILES_DIR
     else:
         target = PROFILES_DIR
 

@@ -308,14 +308,11 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
 
     return rf"""
 (() => {{
-  const guardSym = Symbol.for('__mpbh_fn_guard_v2');
-  if (Function.prototype.toString[guardSym]) return;
-
   const cfg = {cfg_json};
   const nativeMap = new WeakMap();
   const origToString = Function.prototype.toString;
 
-  function maskFn(fn, name, length) {{
+  const maskFn = (fn, name, length) => {{
     try {{
       Object.defineProperty(fn, 'name', {{ value: name, configurable: true }});
       if (typeof length === 'number') {{
@@ -324,20 +321,18 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     }} catch (_) {{}}
     nativeMap.set(fn, 'function ' + name + '() {{ [native code] }}');
     return fn;
-  }}
+  }};
 
-  const patchedToString = maskFn(function toString() {{
-    if (nativeMap.has(this)) return nativeMap.get(this);
-    return origToString.call(this);
-  }}, 'toString', 0);
+  // Method-shorthand wrapper: non-constructible and has no own "prototype",
+  // matching the shape of native methods (a plain function wrapper would leak).
+  const patchedToString = maskFn(({{
+    toString() {{
+      if (nativeMap.has(this)) return nativeMap.get(this);
+      return origToString.call(this);
+    }},
+  }}).toString, 'toString', 0);
 
   try {{
-    Object.defineProperty(patchedToString, guardSym, {{
-      value: true,
-      enumerable: false,
-      configurable: false,
-      writable: false,
-    }});
     Object.defineProperty(Function.prototype, 'toString', {{
       value: patchedToString,
       writable: true,
@@ -398,31 +393,33 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
   const patchWebGL = (proto, isWebGL2) => {{
     if (!proto) return;
     const wg = cfg.webgl;
-    patchMethod(proto, 'getParameter', (orig) => function(param) {{
-      switch (param) {{
-        case 37445: return wg.vendor;
-        case 37446: return wg.renderer;
-        case 3379: return wg.maxTextureSize;
-        case 34024: return wg.maxRenderbufferSize;
-        case 34076: return wg.maxCubeMapTextureSize;
-        case 34921: return wg.maxVertexAttribs;
-        case 36348: return wg.maxVaryingVectors;
-        case 36347: return wg.maxVertexUniformVectors;
-        case 36349: return wg.maxFragmentUniformVectors;
-        case 34930: return wg.maxTextureImageUnits;
-        case 35661: return wg.maxCombinedTextureImageUnits;
-        case 3386: return new Int32Array(wg.maxViewportDims);
-        case 33902: return new Float32Array(wg.aliasedLineWidthRange);
-        case 33901: return new Float32Array(wg.aliasedPointSizeRange);
-        case 7938: return isWebGL2
-          ? 'WebGL 2.0 (OpenGL ES 3.0 Chromium)'
-          : 'WebGL 1.0 (OpenGL ES 2.0 Chromium)';
-        case 35724: return isWebGL2
-          ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)'
-          : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
-        default: return orig.apply(this, arguments);
-      }}
-    }});
+    patchMethod(proto, 'getParameter', (orig) => ({{
+      getParameter(param) {{
+        switch (param) {{
+          case 37445: return wg.vendor;
+          case 37446: return wg.renderer;
+          case 3379: return wg.maxTextureSize;
+          case 34024: return wg.maxRenderbufferSize;
+          case 34076: return wg.maxCubeMapTextureSize;
+          case 34921: return wg.maxVertexAttribs;
+          case 36348: return wg.maxVaryingVectors;
+          case 36347: return wg.maxVertexUniformVectors;
+          case 36349: return wg.maxFragmentUniformVectors;
+          case 34930: return wg.maxTextureImageUnits;
+          case 35661: return wg.maxCombinedTextureImageUnits;
+          case 3386: return new Int32Array(wg.maxViewportDims);
+          case 33902: return new Float32Array(wg.aliasedLineWidthRange);
+          case 33901: return new Float32Array(wg.aliasedPointSizeRange);
+          case 7938: return isWebGL2
+            ? 'WebGL 2.0 (OpenGL ES 3.0 Chromium)'
+            : 'WebGL 1.0 (OpenGL ES 2.0 Chromium)';
+          case 35724: return isWebGL2
+            ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)'
+            : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
+          default: return orig.apply(this, arguments);
+        }}
+      }},
+    }}).getParameter);
   }};
   if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype, false);
   if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype, true);
@@ -444,15 +441,17 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
       }}
     }};
 
-    patchMethod(CanvasRenderingContext2D.prototype, 'getImageData', (orig) => function(sx, sy, sw, sh) {{
-      const img = orig.apply(this, arguments);
-      try {{
-        if (img && img.data && img.width <= 2048 && img.height <= 2048) {{
-          perturbPixels(img.data, img.width, img.height);
-        }}
-      }} catch (_) {{}}
-      return img;
-    }});
+    patchMethod(CanvasRenderingContext2D.prototype, 'getImageData', (orig) => ({{
+      getImageData(sx, sy, sw, sh) {{
+        const img = orig.apply(this, arguments);
+        try {{
+          if (img && img.data && img.width <= 2048 && img.height <= 2048) {{
+            perturbPixels(img.data, img.width, img.height);
+          }}
+        }} catch (_) {{}}
+        return img;
+      }},
+    }}).getImageData);
 
     const cloneWithNoise = (sourceCanvas) => {{
       try {{
@@ -475,69 +474,89 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     }};
 
     if (typeof HTMLCanvasElement !== 'undefined') {{
-      patchMethod(HTMLCanvasElement.prototype, 'toDataURL', (orig) => function() {{
-        const clone = cloneWithNoise(this);
-        return orig.apply(clone || this, arguments);
-      }});
-      patchMethod(HTMLCanvasElement.prototype, 'toBlob', (orig) => function() {{
-        const clone = cloneWithNoise(this);
-        return orig.apply(clone || this, arguments);
-      }});
+      patchMethod(HTMLCanvasElement.prototype, 'toDataURL', (orig) => ({{
+        toDataURL() {{
+          const clone = cloneWithNoise(this);
+          return orig.apply(clone || this, arguments);
+        }},
+      }}).toDataURL);
+      patchMethod(HTMLCanvasElement.prototype, 'toBlob', (orig) => ({{
+        toBlob() {{
+          const clone = cloneWithNoise(this);
+          return orig.apply(clone || this, arguments);
+        }},
+      }}).toBlob);
     }}
 
     if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.convertToBlob) {{
-      patchMethod(OffscreenCanvas.prototype, 'convertToBlob', (orig) => function() {{
-        try {{
-          if (this.width > 0 && this.height > 0 && this.width <= 2048 && this.height <= 2048) {{
-            const clone = new OffscreenCanvas(this.width, this.height);
-            const cctx = clone.getContext('2d');
-            if (cctx && typeof cctx.getImageData === 'function') {{
-              cctx.drawImage(this, 0, 0);
-              const img = cctx.getImageData(0, 0, this.width, this.height);
-              perturbPixels(img.data, this.width, this.height);
-              cctx.putImageData(img, 0, 0);
-              return orig.apply(clone, arguments);
+      patchMethod(OffscreenCanvas.prototype, 'convertToBlob', (orig) => ({{
+        convertToBlob() {{
+          try {{
+            if (this.width > 0 && this.height > 0 && this.width <= 2048 && this.height <= 2048) {{
+              const clone = new OffscreenCanvas(this.width, this.height);
+              const cctx = clone.getContext('2d');
+              if (cctx && typeof cctx.getImageData === 'function') {{
+                cctx.drawImage(this, 0, 0);
+                const img = cctx.getImageData(0, 0, this.width, this.height);
+                perturbPixels(img.data, this.width, this.height);
+                cctx.putImageData(img, 0, 0);
+                return orig.apply(clone, arguments);
+              }}
             }}
-          }}
-        }} catch (_) {{}}
-        return orig.apply(this, arguments);
-      }});
+          }} catch (_) {{}}
+          return orig.apply(this, arguments);
+        }},
+      }}).convertToBlob);
     }}
   }}
 
   // 4. AudioBuffer channel noise (WeakSet avoids setting visible property on Float32Array)
   if (cfg.audioNoise && typeof AudioBuffer !== 'undefined') {{
     const noisedBuffers = new WeakSet();
-    patchMethod(AudioBuffer.prototype, 'getChannelData', (orig) => function() {{
-      const data = orig.apply(this, arguments);
-      if (data && data.length > 0 && !noisedBuffers.has(data)) {{
-        const rng = mulberry32((cfg.seed ^ data.length) >>> 0);
-        const step = Math.max(1, Math.floor(data.length / 64));
-        for (let i = 0; i < data.length; i += step) {{
-          data[i] += (rng() - 0.5) * 1e-7;
+    patchMethod(AudioBuffer.prototype, 'getChannelData', (orig) => ({{
+      getChannelData() {{
+        const data = orig.apply(this, arguments);
+        if (data && data.length > 0 && !noisedBuffers.has(data)) {{
+          const rng = mulberry32((cfg.seed ^ data.length) >>> 0);
+          const step = Math.max(1, Math.floor(data.length / 64));
+          for (let i = 0; i < data.length; i += step) {{
+            data[i] += (rng() - 0.5) * 1e-7;
+          }}
+          noisedBuffers.add(data);
         }}
-        noisedBuffers.add(data);
-      }}
-      return data;
-    }});
+        return data;
+      }},
+    }}).getChannelData);
   }}
 
   // 5. Deterministic MediaDevices enumerateDevices()
   if (typeof MediaDevices !== 'undefined' && MediaDevices.prototype.enumerateDevices) {{
-    patchMethod(MediaDevices.prototype, 'enumerateDevices', () => function() {{
-      const list = cfg.mediaDevices.map((d) => {{
-        const info = Object.create(typeof MediaDeviceInfo !== 'undefined' ? MediaDeviceInfo.prototype : Object.prototype);
-        Object.defineProperties(info, {{
-          deviceId: {{ value: d.deviceId, enumerable: true }},
-          kind: {{ value: d.kind, enumerable: true }},
-          label: {{ value: d.label, enumerable: true }},
-          groupId: {{ value: d.groupId, enumerable: true }},
-          toJSON: {{ value: maskFn(function toJSON() {{ return {{ ...d }}; }}, 'toJSON', 0), enumerable: false }},
-        }});
-        return info;
-      }});
-      return Promise.resolve(list);
+    const mediaInfoBase = typeof MediaDeviceInfo !== 'undefined' ? MediaDeviceInfo.prototype : Object.prototype;
+    const deviceProto = Object.create(mediaInfoBase);
+    const rawByInfo = new WeakMap();
+    for (const prop of ['deviceId', 'kind', 'label', 'groupId']) {{
+      const getter = maskFn(Object.getOwnPropertyDescriptor({{
+        get [prop]() {{ return rawByInfo.get(this)[prop]; }},
+      }}, prop).get, 'get ' + prop, 0);
+      Object.defineProperty(deviceProto, prop, {{ get: getter, enumerable: true, configurable: true }});
+    }}
+    Object.defineProperty(deviceProto, 'toJSON', {{
+      value: maskFn(({{
+        toJSON() {{ return {{ ...rawByInfo.get(this) }}; }},
+      }}).toJSON, 'toJSON', 0),
+      enumerable: false,
     }});
+
+    patchMethod(MediaDevices.prototype, 'enumerateDevices', () => ({{
+      enumerateDevices() {{
+        const list = cfg.mediaDevices.map((d) => {{
+          const info = Object.create(deviceProto);
+          rawByInfo.set(info, d);
+          return info;
+        }});
+        return Promise.resolve(list);
+      }},
+    }}).enumerateDevices);
   }}
 
   // 6. Subtle deterministic ClientRects micro-jitter
@@ -552,31 +571,80 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
       }} catch (_) {{}}
       return r;
     }};
-    patchMethod(Element.prototype, 'getBoundingClientRect', (orig) => function() {{
-      return adjustRect(orig.apply(this, arguments));
-    }});
+    patchMethod(Element.prototype, 'getBoundingClientRect', (orig) => ({{
+      getBoundingClientRect() {{
+        return adjustRect(orig.apply(this, arguments));
+      }},
+    }}).getBoundingClientRect);
   }}
 
   // 7. Normalized Battery status for desktop consistency
   if (typeof Navigator !== 'undefined' && Navigator.prototype.getBattery) {{
-    patchMethod(Navigator.prototype, 'getBattery', () => function() {{
-      return Promise.resolve({{
-        charging: true,
-        chargingTime: 0,
-        dischargingTime: Infinity,
-        level: 1,
-        onchargingchange: null,
-        onchargingtimechange: null,
-        ondischargingtimechange: null,
-        onlevelchange: null,
-        addEventListener: () => {{}},
-        removeEventListener: () => {{}},
-        dispatchEvent: () => false,
-      }});
-    }});
+    patchMethod(Navigator.prototype, 'getBattery', () => ({{
+      getBattery() {{
+        return Promise.resolve({{
+          charging: true,
+          chargingTime: 0,
+          dischargingTime: Infinity,
+          level: 1,
+          onchargingchange: null,
+          onchargingtimechange: null,
+          ondischargingtimechange: null,
+          onlevelchange: null,
+          addEventListener: () => {{}},
+          removeEventListener: () => {{}},
+          dispatchEvent: () => false,
+        }});
+      }},
+    }}).getBattery);
   }}
 }})();
 """
+
+
+_GREASE_CHARS = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"]
+_GREASE_VERSIONS = ["8", "99", "24"]
+_BRAND_ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+
+
+def chromium_brand_list(major: int, full_version: Optional[str] = None) -> list:
+    """Reproduce Chromium's UA-CH brand list (GenerateBrandVersionList, updated GREASE).
+
+    Brand order and the GREASE brand/version are deterministic from the major
+    version, so a spoofed UA that matches the real kernel produces exactly the
+    brand list real Chrome would send.
+    """
+    seed = int(major)
+    order = _BRAND_ORDERS[seed % 6]
+    grease_brand = "Not" + _GREASE_CHARS[seed % len(_GREASE_CHARS)] + "A" + _GREASE_CHARS[(seed + 1) % len(_GREASE_CHARS)] + "Brand"
+    grease_ver = _GREASE_VERSIONS[seed % len(_GREASE_VERSIONS)]
+    grease_full = f"{grease_ver}.0.0.0"
+    ver = full_version or f"{major}.0.0.0"
+    out: list = [None, None, None]
+    out[order[0]] = {"brand": grease_brand, "version": grease_ver, "full": grease_full}
+    out[order[1]] = {"brand": "Chromium", "version": str(major), "full": ver}
+    out[order[2]] = {"brand": "Google Chrome", "version": str(major), "full": ver}
+    return out
+
+
+def platform_version_for(os_type: str, host_build: Optional[str] = None) -> str:
+    """UA-CH platformVersion consistent with the spoofed OS (Windows 11 24H2 / macOS 15)."""
+    if os_type == "Mac":
+        return "15.0.0"
+    build = host_build or ""
+    try:
+        b = int(build)
+    except (TypeError, ValueError):
+        b = 0
+    if b >= 26100:
+        return "19.0.0"
+    if b >= 22631:
+        return "15.0.0"
+    if b >= 22621:
+        return "14.0.0"
+    if b >= 22000:
+        return "13.0.0"
+    return "10.0.0"
 
 
 def build_ua_override_params(fp: Dict[str, Any]) -> dict:
@@ -587,28 +655,21 @@ def build_ua_override_params(fp: Dict[str, Any]) -> dict:
     platform_name = "macOS" if os_type == "Mac" else "Windows"
     nav_platform = "MacIntel" if os_type == "Mac" else "Win32"
     m = re.search(r"Chrome/(\d+)\.", ua)
-    major = m.group(1) if m else "131"
+    major = int(m.group(1)) if m else 131
     full_ver = re.search(r"Chrome/([\d.]+)", ua)
     full_version = full_ver.group(1) if full_ver else f"{major}.0.0.0"
+    brands = chromium_brand_list(major, full_version)
 
     return {
         "userAgent": ua,
         "acceptLanguage": lang_raw,
         "platform": nav_platform,
         "userAgentMetadata": {
-            "brands": [
-                {"brand": "Chromium", "version": major},
-                {"brand": "Google Chrome", "version": major},
-                {"brand": "Not?A_Brand", "version": "99"},
-            ],
-            "fullVersionList": [
-                {"brand": "Chromium", "version": full_version},
-                {"brand": "Google Chrome", "version": full_version},
-                {"brand": "Not?A_Brand", "version": "99.0.0.0"},
-            ],
+            "brands": [{"brand": b["brand"], "version": b["version"]} for b in brands],
+            "fullVersionList": [{"brand": b["brand"], "version": b["full"]} for b in brands],
             "fullVersion": full_version,
             "platform": platform_name,
-            "platformVersion": "14.5.0" if os_type == "Mac" else "15.0.0",
+            "platformVersion": platform_version_for(os_type, fp.get("host_build")),
             "architecture": "arm" if os_type == "Mac" else "x86",
             "model": "",
             "mobile": False,
@@ -642,16 +703,21 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
     client = AsyncCDPClient(browser_ws)
     attached_sessions = set()
 
+    # The injected script runs before any page script at document start; it is
+    # idempotent because it patches the same prototypes in place.
     async def safe_call(method: str, params: dict, sid: str):
         try:
             await client.call(method, params, session_id=sid)
         except Exception:
             pass
 
-    async def apply_to_session(sid: str):
+    async def apply_to_session(sid: str, evaluate: bool = True):
         if sid in attached_sessions:
             return
         attached_sessions.add(sid)
+        # Runtime.enable is the classic CDP automation leak (rebrowser-patches / Patchright)
+        # and is never sent here. Page.enable is required for addScriptToEvaluateOnNewDocument
+        # to take effect on navigations; it does not expose the Runtime console hook.
         await safe_call("Page.enable", {}, sid)
         await safe_call("Page.addScriptToEvaluateOnNewDocument", {"source": script}, sid)
         if ua_params.get("userAgent"):
@@ -660,6 +726,19 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
             await safe_call("Emulation.setTimezoneOverride", {"timezoneId": tz_id}, sid)
         if locale_id:
             await safe_call("Emulation.setLocaleOverride", {"locale": locale_id}, sid)
+        if evaluate:
+            await safe_call("Runtime.evaluate", {"expression": script}, sid)
+
+    async def prepare_target(sid: str):
+        # New target paused on start: install overrides first, then let the page run.
+        try:
+            await apply_to_session(sid, evaluate=False)
+        finally:
+            try:
+                await client.call("Runtime.runIfWaitingForDebugger", {}, session_id=sid)
+            except Exception:
+                pass
+        # Also patch an already-loaded document (e.g. the initial tab); the script is idempotent.
         await safe_call("Runtime.evaluate", {"expression": script}, sid)
 
     def handle_event(msg: dict):
@@ -669,8 +748,7 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
             sid = params.get("sessionId")
             tinfo = params.get("targetInfo", {})
             if sid and tinfo.get("type") in ("page", "iframe"):
-                asyncio.create_task(apply_to_session(sid))
-                asyncio.create_task(client.call("Runtime.runIfWaitingForDebugger", {}, session_id=sid))
+                asyncio.create_task(prepare_target(sid))
         elif method == "Target.targetCreated":
             tinfo = params.get("targetInfo", {})
             tid = tinfo.get("targetId")
@@ -680,9 +758,11 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
     try:
         await client.connect(timeout=3.0)
         client.on_event(handle_event)
+        # waitForDebuggerOnStart + Runtime.runIfWaitingForDebugger pauses each new target
+        # until our overrides are installed, so page scripts never run before the patch.
         await client.call("Target.setAutoAttach", {
             "autoAttach": True,
-            "waitForDebuggerOnStart": False,
+            "waitForDebuggerOnStart": True,
             "flatten": True,
         })
         await client.call("Target.setDiscoverTargets", {"discover": True})

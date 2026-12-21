@@ -74,6 +74,8 @@ CLEAN_SETTINGS = {
     "auto_stagger_delay_ms": 1200,
     "theme": "dark",
     "browser_executable": "",
+    "extensions_dir": "",
+    "extra_launch_args": "",
 }
 
 

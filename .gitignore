@@ -29,3 +29,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Agent/plugin runtime state (OMC, remember plugin)
+.omc/
+.remember/
