@@ -5,18 +5,18 @@
 </p>
 
 <p align="center">
-  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.1）</strong><br/>
+  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.2）</strong><br/>
   <sub>Lightweight · Portable · Local Vault Encryption · Native CDP Overrides · Windows / macOS / Linux</sub>
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.1.0-10b981?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.2.0-10b981?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-6366f1?style=flat-square" />
   <img alt="Offline UI" src="https://img.shields.io/badge/UI-100%25%20Offline%20Zero%20CDN-0d9488?style=flat-square" />
 </p>
 
-[中文说明](#中文说明) | [v2.1 / v2.0 核心升级](#v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
+[中文说明](#中文说明) | [v2.2 / v2.1 / v2.0 核心升级](#v22--v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
 
 ---
 
@@ -26,9 +26,9 @@
 
 ---
 
-## v2.1 / v2.0 核心升级
+## v2.2 / v2.1 / v2.0 核心升级
 
-- **✨ v2.1.0 效率与运维增强**：
+- **✨ v2.2.0 安全与版本一致性升级**：
   - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` / `Authorization: Bearer` 鉴权（设置页可复制 token 给外部脚本）；关闭 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`；浏览器可执行文件启动前做二进制魔数 + Chromium 资源文件校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位；**保险库未启用时默认禁止明文保存密码/2FA/代理凭据**（需设置页显式勾选「允许明文保存敏感字段」）。
   - **UA / Client Hints 与内核版本一致**：自动读取内核真实版本并重写 UA 与 UA-CH（品牌列表/GREASE/平台版本按 Chromium 算法生成），避免 UA 声称版本与 TLS/内核版本不一致。
   - **每配置独立启动参数 (`extra_args`)**：可为单个配置追加 `--fingerprint=<seed>`、`--fingerprint-tls-profile=chrome-<major>` 等参数，用于接入 Clearcote 等自带引擎级指纹/TLS persona 的 Chromium 内核。
@@ -62,7 +62,7 @@
 
 ## 为什么选择 MultiProfile Browser Hub？
 
-| 对比维度 | MultiProfile Browser Hub v2.1 | 传统商业多开浏览器 | 普通开源脚本 |
+| 对比维度 | MultiProfile Browser Hub v2.2 | 传统商业多开浏览器 | 普通开源脚本 |
 | :--- | :--- | :--- | :--- |
 | **安装包体积** | **Windows 完整免安装便携包仅 ~18.6 MB** | 通常 300 MB ~ 1 GB+ | 需自行装 Python / Node 及上百 MB 驱动 |
 | **隐私与数据安全** | **100% 本地离线 + 可选主密码加密保险库**，零云端上报 | 强制登录厂商账号，配置上传云端 | 多为明文 JSON，缺少保护 |
@@ -89,7 +89,7 @@
 
 ## 界面预览
 
-### 深邃暗夜工作台（v2.1 · 含本地加密保险库状态与一键自检入口）
+### 深邃暗夜工作台（v2.2 · 含本地加密保险库状态与一键自检入口）
 ![Workspace Dark](docs/screenshots/workspace-dark.png)
 
 ### 简约明亮主题（一键切换）
@@ -144,9 +144,9 @@ python app_runner.py
 
 ## English
 
-**MultiProfile Browser Hub v2.1** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
+**MultiProfile Browser Hub v2.2** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
 
-### What's New in v2.1 / v2.0
+### What's New in v2.2 / v2.1 / v2.0
 - **Encrypted Local Vault (`vault_crypto.py`)**: Zero-dependency master-password encryption (`PBKDF2-HMAC-SHA256` 200k iterations + `SHA256-CTR` + `HMAC-SHA256` Encrypt-then-MAC) protecting stored passwords, TOTP 2FA secrets, and proxy credentials in `profiles.json`.
 - **Native CDP Timezone & Locale Overrides**: Uses Chromium's protocol-level `Emulation.setTimezoneOverride` and `Emulation.setLocaleOverride` alongside `Emulation.setUserAgentOverride` (with Client Hints).
 - **Full-Path Canvas, WebGL, MediaDevices & Native-Code Masking**: Patches `CanvasRenderingContext2D.prototype.getImageData` plus non-mutating offscreen export (`toDataURL` / `toBlob` / `OffscreenCanvas`), expands WebGL1/2 parameter consistency, adds deterministic `enumerateDevices()` & `ClientRects` micro-jitter, and masks overrides via `Function.prototype.toString` with zero visible global window flags.

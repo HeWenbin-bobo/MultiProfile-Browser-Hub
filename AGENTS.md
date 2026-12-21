@@ -12,7 +12,7 @@
 
 | 路径 | 职责 | 注意 |
 |---|---|---|
-| `backend.py` | FastAPI 应用与全部 `/api/*` 路由；`APP_VERSION = "2.1.0"` | 单文件 1600+ 行，新增路由按现有分组放 |
+| `backend.py` | FastAPI 应用与全部 `/api/*` 路由；`APP_VERSION = "2.2.0"` | 单文件 1600+ 行，新增路由按现有分组放 |
 | `cdp_helper.py` | 纯标准库 RFC-6455 WebSocket 客户端、CDP 环境注入脚本、窗口平铺、Cookies 读写、代理测试 | 无第三方依赖 |
 | `vault_crypto.py` | `LocalVault`：PBKDF2-HMAC-SHA256(200k) + HMAC-CTR + HMAC-SHA256 认证加密 | 只加密 `password` / `twofa_secret` / `proxy_server` |
 | `app_runner.py` | 桌面启动器：选 Python/端口、起后端、开 Chrome `--app` 窗口、写日志 | 默认端口 9720，占用则 9720~9769 顺延；已有本应用实例则复用 |
@@ -57,7 +57,7 @@
 - **新增全局设置键**：① `backend.py` 的 `DEFAULT_SETTINGS`；② `build_github_releases.py` 的 `CLEAN_SETTINGS`；③ `static/index.html` 的 `appSettings` 和设置页输入框；④ README（用户可见时）。
 - **新增顶层 `.py` 模块**：加进 `build_github_releases.py` 的 `CORE_FILES`，否则便携包缺文件。
 - **改 `static/style.css`**：同步 `static/index.html` 的 `/static/style.css?v=` 版本号（`/static/*` 没有 no-cache 头，只靠查询串破缓存）。
-- **升版**（语义化 `vX.Y.Z`）：`backend.py` 的 `APP_VERSION`、`README.md` 徽章、`static/index.html` 的 `?v=` 与 `brand-ver`、`static/test_env.html` 的标题和报告 `version`、README 正文里的版本描述。
+- **升版**（语义化 `vX.Y.Z`）：`backend.py` 的 `APP_VERSION`（及模块 docstring / 首页 fallback 文案）、`cdp_helper.py` 的 docstring 与本地 HTTP User-Agent、`README.md` 徽章与正文版本描述、`static/index.html` 的 `?v=` 与 `brand-ver`、`static/test_env.html` 的标题/页头/画布文本/报告 `version`、`AGENTS.md` 里引用的 `APP_VERSION`。
 - **新增 API**：返回 `{"success": bool, ...}`；前端调用处处理 `success:false` 并 `showToast(..., 'error')`，不要吞错。
 
 ## 关键实现事实

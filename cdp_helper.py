@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Lightweight pure-Python CDP (Chrome DevTools Protocol) & proxy helper (v2.0).
+"""Lightweight pure-Python CDP (Chrome DevTools Protocol) & proxy helper (v2.2).
 
 Provides:
 1. Minimal RFC-6455 WebSocket client over asyncio (zero third-party dependencies).
@@ -36,7 +36,7 @@ _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def http_get_json_local(url: str, timeout: float = 1.5) -> Optional[Any]:
     """Fetch JSON from localhost without routing through system HTTP proxy."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.0"})
+        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.2"})
         with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", errors="ignore"))
     except Exception:
@@ -234,7 +234,7 @@ def _build_webgl_profile(webgl_raw: str, seed_int: int) -> Dict[str, Any]:
 
 
 def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
-    """Build deterministic per-profile JS environment override payload (v2.0)."""
+    """Build deterministic per-profile JS environment override payload (v2.2)."""
     seed_bytes = hashlib.sha256(f"mpbh-env-{profile_id}".encode("utf-8")).digest()
     seed_int = int.from_bytes(seed_bytes[:4], "big")
 
