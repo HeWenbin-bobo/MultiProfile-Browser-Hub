@@ -5,18 +5,18 @@
 </p>
 
 <p align="center">
-  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.2）</strong><br/>
+  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.3）</strong><br/>
   <sub>Lightweight · Portable · Local Vault Encryption · Native CDP Overrides · Windows / macOS / Linux</sub>
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.2.0-10b981?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.3.0-10b981?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-6366f1?style=flat-square" />
   <img alt="Offline UI" src="https://img.shields.io/badge/UI-100%25%20Offline%20Zero%20CDN-0d9488?style=flat-square" />
 </p>
 
-[中文说明](#中文说明) | [v2.2 / v2.1 / v2.0 核心升级](#v22--v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
+[中文说明](#中文说明) | [v2.3 / v2.2 / v2.1 / v2.0 核心升级](#v23--v22--v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
 
 ---
 
@@ -26,12 +26,18 @@
 
 ---
 
-## v2.2 / v2.1 / v2.0 核心升级
+## v2.3 / v2.2 / v2.1 / v2.0 核心升级
 
-- **🔬 v2.3.0 探索中（本分支）**：
+- **✨ v2.3.0 可靠性、反检测面与运维增强**：
   - **认证代理修复**：`--proxy-server` 不再内联 `user:pass@`（Chromium 会 `ERR_NO_SUPPORTED_PROXIES`），凭据经 CDP `Fetch.authRequired` 应答，带账号密码的 HTTP/SOCKS5 代理可用。
   - **Worker 上下文隔离**：通过 `Target.setAutoAttach` 的 worker filter 在 Worker 启动前 patch `WorkerNavigator`（`hardwareConcurrency` / `deviceMemory` / `language` / `languages` / `platform`），修复 Worker 泄漏真实宿主机参数。
-  - **原子写盘**：`profiles.json` / `settings.json` / `vault.meta.json` 改为临时文件 + fsync + `os.replace`，避免写一半损坏。
+  - **原子写盘与损坏保护**：`profiles.json` / `settings.json` / `vault.meta.json` / `running.json` 改为临时文件 + fsync + `os.replace`；`profiles.json` 解析失败时自动备份为 `.corrupt-<时间戳>` 并拒绝所有写入，不再静默覆盖原数据。
+  - **指纹面补齐**：`devicePixelRatio` / `screen.orientation` / `matchMedia` 与配置 screen 一致；WebGL `WEBGL_debug_renderer_info` 常量与扩展列表一致；AudioContext `sampleRate` / `baseLatency` / `outputLatency` 确定性覆盖；`speechSynthesis.getVoices()` 与 `navigator.gpu.requestAdapter()` 伪装（`document.fonts` 仍需内核级，未覆盖）。
+  - **重启后恢复运行态**：已启动窗口的 `pid/port` 写入 `data/running.json`，后端重启时经 PID + CDP 双校验恢复追踪，可继续关闭/平铺。
+  - **批量生成 / 加密备份 / 代理健康 / 扩展扫描**：`POST /api/profiles/batch-generate` 生成互不重复环境模板；`export-encrypted` / `import-encrypted` 用备份密码加密导出/导入配置；`GET /api/proxies/health` 检测全部自定义代理出口；`GET /api/extensions/scan` 列出扩展 `manifest` 信息（限受信任扩展根目录）。
+  - **外部内核预设与 `extra_args` 校验**：编辑页一键填入 Clearcote / fingerprint-chromium 预设参数；`_validate_extra_args` 拒绝覆盖 `--user-data-dir` / `--remote-debugging-port` / `--proxy-server` 等核心参数。
+  - **自动化测试与 CI**：`tests/` 18 个用例（CDP 纯函数 + 隔离后端安全冒烟）+ `.github/workflows/test.yml`（`py_compile` + `node --check` + `unittest`）。
+  - **已知外部内核边界（实测 Clearcote v0.1.0-pre.25 / Chromium 151）**：`--fingerprint` / `--fingerprint-platform` / `--fingerprint-tls-profile` 生效；但 Clearcote 不采纳 CDP `userAgentMetadata`（UA-CH 品牌只有原生 `Chromium` + GREASE，无 `Google Chrome`），`--fingerprint-timezone` / `--fingerprint-locale` 不生效（时区/语言由本项目 CDP 覆盖 + `--lang` 生效）。
 - **✨ v2.2.0 安全与版本一致性升级**：
   - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` / `Authorization: Bearer` 鉴权（设置页可复制 token 给外部脚本）；关闭 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`；浏览器可执行文件启动前做二进制魔数 + Chromium 资源文件校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位；**保险库未启用时默认禁止明文保存密码/2FA/代理凭据**（需设置页显式勾选「允许明文保存敏感字段」）。
   - **UA / Client Hints 与内核版本一致**：自动读取内核真实版本并重写 UA 与 UA-CH（品牌列表/GREASE/平台版本按 Chromium 算法生成），避免 UA 声称版本与 TLS/内核版本不一致。
@@ -82,7 +88,7 @@
 
 ## 为什么选择 MultiProfile Browser Hub？
 
-| 对比维度 | MultiProfile Browser Hub v2.2 | 传统商业多开浏览器 | 普通开源脚本 |
+| 对比维度 | MultiProfile Browser Hub v2.3 | 传统商业多开浏览器 | 普通开源脚本 |
 | :--- | :--- | :--- | :--- |
 | **安装包体积** | **Windows 完整免安装便携包仅 ~18.6 MB** | 通常 300 MB ~ 1 GB+ | 需自行装 Python / Node 及上百 MB 驱动 |
 | **隐私与数据安全** | **100% 本地离线 + 主密码加密保险库 + 明文敏感字段默认禁止 + 本地 API token 鉴权**，零云端上报 | 强制登录厂商账号，配置上传云端 | 多为明文 JSON，缺少保护 |
@@ -109,7 +115,7 @@
 
 ## 界面预览
 
-### 深邃暗夜工作台（v2.2 · 含本地加密保险库状态与一键自检入口）
+### 深邃暗夜工作台（v2.3 · 含本地加密保险库状态与一键自检入口）
 ![Workspace Dark](docs/screenshots/workspace-dark.png)
 
 ### 简约明亮主题（一键切换）
@@ -161,7 +167,7 @@ curl -H "Authorization: Bearer my-secret-token" http://127.0.0.1:9720/api/profil
 ```
 - 除 `/api/health` 外所有 `/api/*` 需要 token（`X-MPBH-Token` 或 `Authorization: Bearer`）；token 也可在面板「系统设置」页复制。
 - 首次启动且保险库未启用时，保存密码 / 2FA / 代理凭据会被默认拒绝：请在侧边栏开启「本地保险库」主密码加密，或在设置页显式勾选「允许明文保存敏感字段」。
-- 外部内核（可选）：把配置的「独立浏览器内核」指向 Clearcote 等自带引擎级指纹的 Chromium，并在「本配置附加启动参数」填 `--fingerprint=<seed> --fingerprint-platform=windows --fingerprint-tls-profile=chrome-<major>`（需先下载对应内核，如 [clearcote-browser releases](https://github.com/clearcotelabs/clearcote-browser/releases)）。
+- 外部内核（可选）：把配置的「独立浏览器内核」指向 Clearcote 等自带引擎级指纹的 Chromium，并在「本配置附加启动参数」填 `--fingerprint=<seed> --fingerprint-platform=windows --fingerprint-tls-profile=chrome-<major>`（需先下载对应内核，如 [clearcote-browser releases](https://github.com/clearcotelabs/clearcote-browser/releases)）。注意：实测 Clearcote 不采纳 CDP `userAgentMetadata`（UA-CH 品牌为原生 `Chromium` 列表），时区/语言仍由本项目 CDP 覆盖生效。
 
 ---
 
@@ -176,9 +182,10 @@ curl -H "Authorization: Bearer my-secret-token" http://127.0.0.1:9720/api/profil
 
 ## English
 
-**MultiProfile Browser Hub v2.2** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
+**MultiProfile Browser Hub v2.3** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
 
-### What's New in v2.2 / v2.1 / v2.0
+### What's New in v2.3 / v2.2 / v2.1 / v2.0
+- **v2.3.0 Reliability, Fingerprint Surface & Operations**: authenticated proxies via CDP `Fetch.authRequired` (no inline `user:pass@`); Worker-context `WorkerNavigator` spoofing via `Target.setAutoAttach`; atomic JSON writes + corrupt `profiles.json` backup/refusal; DPR / screen orientation / `matchMedia` coherence, WebGL debug-renderer & extension consistency, AudioContext scalars, `speechSynthesis.getVoices()` and `navigator.gpu.requestAdapter()` spoofing (`document.fonts` not covered); `data/running.json` running-window restore after backend restart; batch-generate unique profiles, encrypted backup export/import, proxy health check, extensions manifest scan (restricted to trusted roots); kernel preset buttons + `extra_args` override validation; 18 unittest cases + GitHub Actions CI. **Verified Clearcote boundary**: `--fingerprint*` / `--fingerprint-tls-profile` work, but Clearcote ignores CDP `userAgentMetadata` (native `Chromium`-only UA-CH brands) and `--fingerprint-timezone`/`--fingerprint-locale`; timezone/locale still work via our CDP overrides + `--lang`.
 - **Local API Hardening (v2.2)**: wildcard CORS removed; loopback Host/Origin validation (anti DNS-rebinding / cross-origin reads); every `/api/*` except `/api/health` requires `X-MPBH-Token` or `Authorization: Bearer` (per-launch random token, `MPBH_API_TOKEN` to pin; copy from Settings); FastAPI `/docs`, `/redoc`, `/openapi.json` disabled; executable validation checks binary magic + Chromium resource files; `/api/open-folder` restricted to the app directory; master password min length 8; plaintext secrets refused unless the vault is enabled or `allow_plaintext_secrets` is explicitly checked.
 - **UA / Client Hints Coherent With Kernel Version (v2.2)**: the real browser version is detected and used for UA/UA-CH generation (Chromium brand-list/GREASE algorithm, platform version mapping).
 - **Per-Profile `extra_args` (v2.2)**: pass engine flags such as `--fingerprint=<seed>` or `--fingerprint-tls-profile=chrome-<major>` to external stealth Chromium builds (e.g. Clearcote).

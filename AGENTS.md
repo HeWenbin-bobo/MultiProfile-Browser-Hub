@@ -12,7 +12,7 @@
 
 | 路径 | 职责 | 注意 |
 |---|---|---|
-| `backend.py` | FastAPI 应用与全部 `/api/*` 路由；`APP_VERSION = "2.2.0"` | 单文件 ~2000 行，新增路由按现有分组放 |
+| `backend.py` | FastAPI 应用与全部 `/api/*` 路由；`APP_VERSION = "2.3.0"` | 单文件 ~2460 行，新增路由按现有分组放 |
 | `cdp_helper.py` | 纯标准库 RFC-6455 WebSocket 客户端、CDP 环境注入脚本、窗口平铺、Cookies 读写、代理测试 | 无第三方依赖 |
 | `vault_crypto.py` | `LocalVault`：PBKDF2-HMAC-SHA256(200k) + HMAC-CTR + HMAC-SHA256 认证加密 | 只加密 `password` / `twofa_secret` / `proxy_server` |
 | `app_runner.py` | 桌面启动器：选 Python/端口、起后端、开 Chrome `--app` 窗口、写日志 | 默认端口 9720，占用则 9720~9769 顺延；已有本应用实例则复用 |
@@ -20,7 +20,7 @@
 | `static/test_env.html` | `/test-env` 离线环境自检页 | 纯静态，不依赖后端 API |
 | `static/style.css` | 暗/亮双主题（`:root` + `html.light`） | 改后必须同步 `index.html` 的 `?v=` |
 | `build_github_releases.py` | 生成 `../releases/` 下三平台便携 zip | `CORE_FILES` 必须列出所有顶层 `.py` |
-| `data/` | 运行态：`profiles.json`、`settings.json`、`vault.meta.json`、`profiles/profile_<id>/`、`logs/`、`app_ui_profile/` | 已被 `.gitignore` 忽略，绝不入库；测试/冒烟后清理生成物（`__pycache__/`、空的 `data/`） |
+| `data/` | 运行态：`profiles.json`、`settings.json`、`vault.meta.json`、`running.json`（已启动窗口的 pid/port 注册表）、`profiles/profile_<id>/`、`logs/`、`app_ui_profile/` | 已被 `.gitignore` 忽略，绝不入库；测试/冒烟后清理生成物（`__pycache__/`、空的 `data/`） |
 | `docs/screenshots/` | README 引用的界面截图 | 截图更新后同步 README |
 | 启动脚本 | `start_*.{bat,sh,vbs}`、`Mac_Install_and_Start.command`、`install_windows.bat` | VBS 是 UTF-16LE；`.bat` 用 `chcp 65001`；`.sh` / `.command` 必须 LF |
 | 图标 | 根目录 `logo.ico`（Windows 快捷方式图标，`install_windows.bat` / `build_github_releases.py` 引用）；`static/app_icon.png`（页面 favicon / 侧边栏 logo / macOS `.app` 图标） | 不要新增重复副本（曾有过未引用的 `static/logo.ico`，已删除） |
@@ -36,7 +36,7 @@
 - **只关闭本应用启动的进程**：关闭浏览器走 `close_browser_profile`（先 CDP `Browser.close` 让 Chromium 刷盘，再 `terminate`/`kill` 该 `Popen` 句柄）；禁止按进程名全局 kill。
 - **浏览器可执行文件校验**（`_is_chromium_executable`）：名称必须在 Chromium 家族名单或 `chrome*/chromium*/msedge*/brave*/vivaldi*` 前缀内；文件必须是原生二进制（PE `MZ` / ELF / Mach-O；Linux 发行版的 shell wrapper 会解析其 exec 的二进制）；且 exe 同目录或版本子目录下必须存在 `resources.pak` + `icudtl.dat`（macOS 要求 `.app/Contents/Info.plist` + `Contents/Frameworks/*.framework`）。仅改名叫 `chrome-xxx` 的任意 exe 会被拒绝。
 - **前端 100% 离线**：`static/` 不引用任何外部 CDN、字体、脚本；新增前端依赖必须本地化。
-- **每次 commit 必须写详细**：标题之外必须有 body，写清楚「做了什么 / 为什么这样做 / 涉及哪些模块或文件 / 验证方式与结果 / 未验证项（如有） / 风险与回滚」。不要一句话 commit。
+- **每次 commit 必须写详细**：标题之外必须有 body，写清楚「做了什么 / 为什么这样做 / 涉及哪些模块或文件 / 验证方式与结果 / 未验证项（如有） / 风险与回滚」。不要一句话 commit，不要只写标题。
 
 ## 判据同源（改一处必须改另一处）
 
@@ -66,7 +66,7 @@
 - **便携路径**：`profiles.json` 里 `user_data_dir` 存相对路径 `data/profiles/profile_<id>`；绝对路径失效时 `_normalize_profile_paths` 重置回相对路径。不要写死盘符或用户目录。
 - **保险库与字段**：锁定状态下 `load_profiles()` 返回敏感字段为空并带 `_password_locked` / `_twofa_secret_locked` / `_proxy_server_locked` 标记；`TRANSIENT_PROFILE_KEYS` 必须包含所有计算字段和这些标记，否则会被写回 `profiles.json`。更新 `last_used` 等运行态字段用 `load_raw_profiles` + `save_raw_profiles`，不要走加解密路径。
 - **环境指纹**：`build_environment_script` 的种子由 `profile_id` 确定性派生（同 id 同指纹）；克隆会分配新 id 并重新随机 `environment`。注入脚本是幂等的（重复注入无副作用），不往 `window` 写任何全局标志（`Reflect.ownKeys(window)` 需保持干净）。
-- **CDP 覆盖**：UA/Client Hints 用 `Emulation.setUserAgentOverride`；时区用 `Emulation.setTimezoneOverride`（仅当 `timezone != "Auto"`）；语言用 `Emulation.setLocaleOverride`（`lang` 第一项把 `-` 换成 `_`）。`maintain_cdp_environment` 在浏览器进程存活期间对每个新 page/iframe 会话生效。
+- **CDP 覆盖**：UA/Client Hints 用 `Emulation.setUserAgentOverride`；时区用 `Emulation.setTimezoneOverride`（仅当 `timezone != "Auto"`）；语言用 `Emulation.setLocaleOverride`（`lang` 第一项把 `-` 换成 `_`）。`maintain_cdp_environment` 在浏览器进程存活期间对每个新 page/iframe 会话生效。**注意**：标准 Chrome/Edge 会完整采纳 `userAgentMetadata`（品牌列表/平台/平台版本）；Clearcote 开源构建只采纳 `userAgent` 字符串，忽略 `userAgentMetadata`（UA-CH 保持原生 `Chromium` + GREASE，无 `Google Chrome` 品牌）——绑定 Clearcote 时不要假设 `chromium_brand_list` 的品牌列表会出现在页面里，见踩坑 22。
 - **Worker 上下文覆盖**：页面级 `addScriptToEvaluateOnNewDocument` 不会在 Worker 里执行，`WorkerNavigator` 会泄漏真实 `hardwareConcurrency` / `deviceMemory` / `language` / `languages` / `platform`。`maintain_cdp_environment` 对每个 page session 发 `Target.setAutoAttach`（`waitForDebuggerOnStart: True`、`filter: [{"type": "worker", "exclude": False}]`），在 `prepare_worker` 里注入 `build_worker_environment_script`（只 patch WorkerNavigator + toString 伪装）后 `Runtime.runIfWaitingForDebugger`。
 - **认证代理**：Chromium `--proxy-server` 不接受内联 `user:pass@`（会 `ERR_NO_SUPPORTED_PROXIES`）。`parse_proxy_auth()` 把凭据从 URL 拆出，`--proxy-server` 只传 host:port，凭据放 `env_cfg["proxy_auth"]`；`maintain_cdp_environment` 对 page session 发 `Fetch.enable(handleAuthRequests=True)`，在 `handle_event` 里处理 `Fetch.requestPaused`→`continueRequest` 与 `Fetch.authRequired`→`continueWithAuth`（必须带事件里的 `sessionId`）。
 - **原子写盘**：`profiles.json` / `settings.json` 经 `_write_json_atomic`（同目录 mkstemp + fsync + `os.replace`）；`vault.meta.json` 用同目录 `.tmp` + fsync + `os.replace`。不要再改回 `open(..., "w")` 直接覆盖。
@@ -103,15 +103,22 @@
 19. **保险库可选 = 默认明文**：未启用保险库时保存 `password`/`twofa_secret`/`proxy_server` 会明文写入 `profiles.json`。现在默认禁止，需显式勾选 `allow_plaintext_secrets` 才放行；关闭保险库加密时若仍有敏感字段也会被拦。
 20. **Worker 里的 `navigator` 是 `WorkerNavigator`，页面注入脚本管不到**：实测主线程 `hardwareConcurrency` 已是 4，Worker 里仍读到宿主机 32 / `zh-CN`。必须对 worker target 单独 `Target.setAutoAttach(filter worker)` 并在放行前 patch `WorkerNavigator.prototype`。另外 worker 的 `Target.attachToTarget` 走 browser 级会话会挂起，必须从 page session 用 `Target.setAutoAttach` + `TargetFilter` 拿 worker sessionId。
 21. **`Fetch.requestPaused` / `Fetch.authRequired` 的回调必须带事件的 `sessionId`**：`Fetch.enable` 是在 page session 上开的，`client.call("Fetch.continueRequest", ..., session_id=ev_sid)` 漏了 sessionId 会挂起导航（实测 timeout）；带上后认证代理返回 `PROXY_OK`。
+22. **Clearcote（`clearcotelabs/clearcote-browser` v0.1.0-pre.25 / Chromium 151.0.7922.108）实测行为**：
+    - 原生 `--fingerprint=<seed>` 生效：`hardwareConcurrency` 固定 4、`screen` 1920x1080、`dpr` 1，Canvas 加种子噪声（同 seed 可复现、异 seed 不同）；`--fingerprint-platform=windows|macos|linux` 切换 UA/platform/UA-CH 平台；`--fingerprint-tls-profile=chrome-151|chrome-120` 切换 TLS ClientHello persona。
+    - `--fingerprint-timezone` / `--fingerprint-locale` **不生效**（实测仍为宿主 Asia/Shanghai、zh-CN）；时区/语言分别靠本项目 `Emulation.setTimezoneOverride` / `setLocaleOverride` + `--lang` 生效。
+    - **不采纳 CDP `Emulation.setUserAgentOverride` 的 `userAgentMetadata`**：发自定义 `FooBrand`/`BarBrand` override 后 `navigator.userAgent` 变了，但 `navigator.userAgentData.brands` 仍为原生 `[Chromium 151, Not=A?Brand 99]`，`platform`/`platformVersion` 也是原生（Windows 19.0.0、macOS 15.5.0）。因此本项目 `chromium_brand_list` 生成的 `Google Chrome` 品牌在 Clearcote 上不显示；这是 Clearcote 原生 Chromium 身份，与官方 Chrome 的 UA-CH 有差异。
+    - 原生 UA 是 `Chrome/151.0.0.0`（`.0.0.0` 简化版），本项目的 `detect_browser_version` 从 manifest 读 `151.0.7922.108` 并重写 `--user-agent`，所以页面 UA 显示完整内核版本。
+    - 经后端 `browser_executable` + 预设 `extra_args="--fingerprint=mpbh-<id> --fingerprint-platform=<os> --fingerprint-tls-profile=chrome-151"` 启动成功；`/test-env` 页实测 UA 151.0.7922.108、en-US、Asia/Tokyo、8 核/8GB、1920x1080、`webdriver=false`，Worker 内同样被覆盖。
 
 ## 验证
 
-本仓库目前**没有自动化测试**（无 `tests/`、无 pytest、无 CI 工作流），不要声称跑过测试。每次改动至少完成：
+本仓库有自动化测试与 CI：`tests/` 共 18 个用例（`test_cdp_helpers.py` 10 个纯函数/JS 语法用例 + `test_backend_security.py` 8 个隔离后端冒烟用例），`.github/workflows/test.yml` 在 push main / PR 时跑 `py_compile` + `node --check` + `unittest`。每次改动至少完成：
 
-1. `python -m py_compile app_runner.py backend.py cdp_helper.py vault_crypto.py build_github_releases.py`（语法与编译）。
-2. 改 `static/index.html` / `static/test_env.html` 内联脚本后，用 Python 抽出最后一个 `<script>` 块写到临时文件，跑 `node --check <临时文件>`。
-3. 改后端/前端交互时启动冒烟：`pip install -r requirements.txt` 后 `python backend.py`（或 `PORT=9720 python backend.py`），`curl http://127.0.0.1:9720/api/health`，并在浏览器打开 `http://127.0.0.1:9720/` 走一遍受影响页面；改 CDP 注入时用配置窗口打开 `/test-env` 看检测结果。
-4. 改打包脚本时实际运行 `python build_github_releases.py` 并检查 `../releases/` 产物（需要 `../runtime` 才带 Windows 运行时，缺失时只打其余文件；zip 内 `.sh` / `.command` 必须为 LF，`_add_file` 已强制归一）。
+1. `PYTHONIOENCODING=utf-8 python -m unittest discover -s tests`（18 用例应全绿；`test_backend_security.py` 会起隔离 uvicorn 子进程，不碰仓库 `data/`）。
+2. `python -m py_compile app_runner.py backend.py cdp_helper.py vault_crypto.py build_github_releases.py`（语法与编译）。
+3. 改 `static/index.html` / `static/test_env.html` 内联脚本后，用 Python 抽出最后一个 `<script>` 块写到临时文件，跑 `node --check <临时文件>`。
+4. 改后端/前端交互时启动冒烟：`pip install -r requirements.txt` 后 `python backend.py`（或 `PORT=9720 python backend.py`），`curl http://127.0.0.1:9720/api/health`，并在浏览器打开 `http://127.0.0.1:9720/` 走一遍受影响页面；改 CDP 注入时用配置窗口打开 `/test-env` 看检测结果。
+5. 改打包脚本时实际运行 `python build_github_releases.py` 并检查 `../releases/` 产物（需要 `../runtime` 才带 Windows 运行时，缺失时只打其余文件；zip 内 `.sh` / `.command` 必须为 LF，`_add_file` 已强制归一）。
 
 完成判据：上述命令有实际输出且通过；没跑过的项明确写「未验证」，不要写「应该没问题」。
 
@@ -122,10 +129,10 @@
 - 提交信息沿用现有风格：`<版本或类型>: <英文简述>`，例如 `v2.1.0: proxy pool 1-to-1 import, ...`、`docs: update screenshots`；标题下写清改了什么、为什么、验证方式与未验证项。
 - 文档与代码不一致时以代码为准并同步修正文档；用户可见能力、启动/部署变化同步 `README.md`（README 只保留定位、快速开始、主要入口与能力边界）。README 里的仓库地址必须是本仓 `HeWenbin-bobo/MultiProfile-Browser-Hub`，Releases 链接用完整 URL。
 - PR 正文用人和人说话的方式写清问题、原因、改法。
-- **发 Release**：版本号与 `APP_VERSION` / README 徽章一致（如 `v2.2.0`）；先 `git tag -a vX.Y.Z -m "..."` 再 `git push origin vX.Y.Z`；运行 `python build_github_releases.py` 生成 `../releases/` 三个 zip（需在仓外目录，不入库），用 GitHub API（`POST /repos/{owner}/{repo}/releases`，token 从 `git credential fill` 取，勿打印）创建 release 并上传 assets；注意 Windows zip 需要相邻的 `../runtime` 便携 Python 才含运行时，缺失时 zip 仅 ~0.15MB 属正常。
+- **发 Release**：版本号与 `APP_VERSION` / README 徽章一致（如 `v2.3.0`）；先 `git tag -a vX.Y.Z -m "..."` 再 `git push origin vX.Y.Z`；运行 `python build_github_releases.py` 生成 `../releases/` 三个 zip（需在仓外目录，不入库），用 GitHub API（`POST /repos/{owner}/{repo}/releases`，token 从 `git credential fill` 取，勿打印）创建 release 并上传 assets；注意 Windows zip 需要相邻的 `../runtime` 便携 Python 才含运行时，缺失时 zip 仅 ~0.15MB 属正常。
 - **Release 命名规则（参考上游 `mapleleafpzw/MultiProfile-Browser-Hub` 的 Releases）**：tag 用 `vX.Y.Z`；release `name` 用 `vX.Y.Z - <英文标题式要点列表>`，要点用 Title Case、逗号分隔、最后一项前用 ` & `（例如 `v2.1.0 - Proxy Pool 1-to-1 Import, Window Grid Tiling, Extensions, Live CDP Cookie I/O & Vault Password Change`）；补丁版以 `Fix ...` 开头（如 `v2.0.1 - Fix Large Profile List Scrolling & Stale UI Cache`）。正文结构：`## 🚀 MultiProfile Browser Hub vX.Y.Z` + 一句摘要 + `### ✨ What's New`（或 `### Bug Fixes`）要点 + `### 📦 Portable Downloads`（三个 zip 各一行）+ 末尾 **`### 📜 Release History / 版本历史`**（列出当前及之前每个版本一行：版本号 + 一句话做了什么；历史来自 `git log` 与已有 GitHub Releases，不能省）。
 - **发 Release 必须有 history**：每个 release 正文都要带「版本历史」段，写清楚每一次 release 做了什么（版本号、日期、核心变更）；新版本发布时把上一版补进历史段，保证读者只看最新 release 也能看到完整演进。
-- **版本历史格式**：用 `### 📜 Release History / 版本历史` 表格或列表，每行 `vX.Y.Z (YYYY-MM-DD) — 一句话核心变更`；最新版在最上，历史从 GitHub Releases 与 `git log` 取；当前已知历史：`v2.2.0 (2026-12-21)` API 加固/反检测注入/UA 版本一致/extra_args、`v2.1.0 (2026-12-11)` 代理池/平铺/扩展/Cookies、`v2.0.1` 滚动与缓存修复、`v2.0.0` 保险库/CDP 时区/Canvas、`v1.0.0` 首发。
+- **版本历史格式**：用 `### 📜 Release History / 版本历史` 表格或列表，每行 `vX.Y.Z (YYYY-MM-DD) — 一句话核心变更`；最新版在最上，历史从 GitHub Releases 与 `git log` 取；当前已知历史：`v2.3.0 (2026-12-22)` 认证代理/Worker 隔离/原子写/损坏 JSON 备份/指纹面补齐/测试 CI/运行态恢复/批量生成/加密备份/扩展扫描/代理健康/内核预设、`v2.2.0 (2026-12-21)` API 加固/反检测注入/UA 版本一致/extra_args、`v2.1.0 (2026-12-11)` 代理池/平铺/扩展/Cookies、`v2.0.1` 滚动与缓存修复、`v2.0.0` 保险库/CDP 时区/Canvas、`v1.0.0` 首发。
 
 ## 用户偏好
 
@@ -135,9 +142,9 @@
 - 改任何一环前先追完整条调用链（前端 → 路由 → 存储/浏览器进程）。
 - 并发与长任务要谨慎：`running_processes` 与 `profiles_lock` 是共享状态，新逻辑要考虑竞态与窗口/进程清理。
 
-## 升级方向（v2.3+ 探索）
+## 升级方向（v2.3.0 已交付；v2.3+ 继续探索）
 
-基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。每条都写明现状证据、改法与验收判据。
+基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。**本表所有项已实现并随 v2.3.0 发布**；每条保留现状证据、改法与验收判据，供后续回归或二次迭代参考。
 
 ### 总览
 
@@ -168,7 +175,7 @@
 ### P0 细节
 
 - **损坏 JSON 静默吞掉**（实测）：`load_raw_profiles()` 在 `profiles.json` 解析失败时 `return []`，随后任何 add/update 调 `save_profiles` 会把空列表写回，**覆盖原数据**。修法：解析失败时 `shutil.copy2` 到 `profiles.json.corrupt-<ts>`、`/api/profiles` 返回 `{"success": false, "error": "profiles.json 损坏，已备份..."}`，所有写接口拒绝；`load_raw_profiles` 增加可选 `strict` 参数。
-- **`.gitattributes`**：`*.sh text eol=lf`、`*.command text eol=lf`、`*.bat text eol=crlf`、`*.vbs binary`、`*.py text eol=lf`、`*.html text eol=lf`、`*.css text eol=lf`、`*.png binary`、`*.ico binary`、`*.json text eol=lf`。
+- **`.gitattributes`（当前实际内容，勿擅自扩宽）**：只约束 `*.sh text eol=lf`、`*.command text eol=lf`、`*.bat text eol=crlf`、`*.vbs binary`、`*.png binary`、`*.ico binary`、`*.jpg binary`、`*.jpeg binary`、`*.zip binary`。**不要**给 `*.html` / `*.css` / `*.py` / `* text=auto` 加 `eol=lf`：这些文件的已提交 blob 是 CRLF，加了会让每次编辑变成整文件 diff；也不要运行 `git add --renormalize .`。
 
 ### P1 细节
 
@@ -180,11 +187,11 @@
 
 ### P2 细节
 
-- **测试**：建议 `tests/test_cdp_helpers.py`（`chromium_brand_list`、`platform_version_for`、`parse_proxy_auth`、`build_worker_environment_script`、`build_environment_script` 可 `node --check`）与 `tests/test_backend_security.py`（`fastapi.testclient` 或隔离起服务验证鉴权/明文拦截/原子写/损坏 JSON 备份），CI 用 `.github/workflows/test.yml` 跑 `py_compile` + `node --check` + `unittest`。
-- **运行态追踪**：`running_processes` 只在内存；重启后旧 Chrome 仍在跑并占 `user-data-dir` 锁。可把 `pid/port` 写入 `data/running.json`，启动时校验 PID 存活并恢复；或启动时清理 `SingletonLock` 并提示。
-- **`app_runner` 与 `backend` 重复默认值**：`app_runner.py` 的 `load_settings()` 没有 `DEFAULT_SETTINGS`，只读 `port`/`browser_executable`；建议 `from backend import DEFAULT_SETTINGS` 或共享常量。
-- **Cookies 摘要轮询**：`get_profile_cookies_summary` 有 mtime 缓存，但 `list_profiles` 每 3 秒被前端轮询；profile 多时可加 TTL 或独立 `/api/profiles/cookies-summary`。
-- **Windows zip 运行时**：本机无 `../runtime`，Windows zip ~0.15MB 不含 Python 运行时；README 写"内置精简便携 Python 3.12"需与实际构建产物一致，或在 release 说明注明需系统 Python 3.10+。
+- **测试（已实现）**：`tests/test_cdp_helpers.py`（`chromium_brand_list`、`platform_version_for`、`parse_proxy_auth`、`build_worker_environment_script`、`build_environment_script` 可 `node --check`）与 `tests/test_backend_security.py`（隔离起 uvicorn 验证鉴权/明文拦截/原子写/损坏 JSON 备份），CI 用 `.github/workflows/test.yml` 跑 `py_compile` + `node --check` + `unittest`。
+- **运行态追踪（已实现）**：`data/running.json`（原子写，记录 `pid` / `port` / `profile_dir` / `browser_executable`）；后端启动时 `_restore_running_registry()` 校验 PID 存活 + CDP `/json/version` 可达后恢复 `running_processes`（`proc=None` 条目按 PID 处理，Windows 用 `taskkill /PID /T /F`，POSIX 用 SIGTERM）；launch / close / delete 时同步落盘。
+- **`app_runner` 与 `backend` 重复默认值（已实现）**：`app_runner.py` 的 `load_settings()` 合并 `backend.DEFAULT_SETTINGS`，不再各存一份。
+- **Cookies 摘要轮询（已实现）**：`_SUMMARY_CACHE` 给 `/api/profiles` 的 Cookies 摘要加 15s TTL。
+- **Windows zip 运行时**：本机无 `../runtime`，Windows zip ~0.15MB 不含 Python 运行时；README 已写明两种包形态（有 `runtime/` 直接用，无则需系统 Python 3.10+）。
 
 ### P3 细节（功能增强，参考同类项目）
 
@@ -197,9 +204,9 @@
 
 ## 现状与已知边界
 
-- 无自动化测试、无 CI；验证靠「验证」一节的编译、语法检查和手工冒烟。
+- 有自动化测试（`tests/` 18 用例）与 CI（`.github/workflows/test.yml`）；本机改动仍按「验证」一节跑编译、语法检查和手工冒烟。
 - 本地 API 已有 Host/Origin 校验与 `X-MPBH-Token` / `Bearer` 鉴权（见「硬约束」），仅放行同源回环 UI；`/api/health` 与静态资源保持开放；`/docs`、`/redoc`、`/openapi.json` 已关闭。
 - 明文敏感字段默认禁止，需在设置页显式勾选 `allow_plaintext_secrets` 才允许在保险库未启用时保存。
-- `profiles.json` / `settings.json` / `vault.meta.json` 已改为原子写（tmp + fsync + os.replace）；没有自动多版本备份（仅有 `.tmp` 失败清理）。
-- `running_processes` 只在内存：后端重启后不追踪之前启动的浏览器窗口。
-- 外部内核：可把 `browser_executable` 指向自带 C++ 指纹/TLS persona 的 Chromium（如 Clearcote 开源构建，`--fingerprint-tls-profile=chrome-<major>` 通过每配置 `extra_args` 传入；实测其 `--version` 会挂起，已由 manifest 回退兼容）。本项目自身不编译内核、不内置 TLS MITM 代理。
+- `profiles.json` / `settings.json` / `vault.meta.json` / `running.json` 已改为原子写（tmp + fsync + os.replace）；没有自动多版本备份（仅有 `.tmp` 失败清理与损坏 `profiles.json` 的 `.corrupt-<ts>` 备份）。
+- `running_processes` 重启后可由 `data/running.json` 恢复（PID + CDP 双校验）；若窗口已退出则清理注册表条目。
+- 外部内核：可把 `browser_executable` 指向自带 C++ 指纹/TLS persona 的 Chromium（如 Clearcote 开源构建，`--fingerprint-tls-profile=chrome-<major>` 通过每配置 `extra_args` 传入；实测其 `--version` 会挂起，已由 manifest 回退兼容）。**Clearcote 实测限制**：它不采纳 CDP `Emulation.setUserAgentOverride` 的 `userAgentMetadata`（品牌列表/平台/平台版本保持原生，品牌只有 `Chromium` + GREASE、没有 `Google Chrome`）；`--fingerprint` 生效（cores/screen/dpr 固定为 4 / 1920x1080 / 1，Canvas 加种子噪声），`--fingerprint-timezone` / `--fingerprint-locale` 不生效（时区/语言靠本项目的 CDP override + `--lang` 兜底）。本项目自身不编译内核、不内置 TLS MITM 代理。
