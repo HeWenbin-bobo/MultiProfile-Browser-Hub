@@ -233,6 +233,31 @@ def _build_webgl_profile(webgl_raw: str, seed_int: int) -> Dict[str, Any]:
     }
 
 
+def _build_voices(os_type: str, primary_lang: str, langs: list) -> list:
+    """Deterministic SpeechSynthesis voice list coherent with the spoofed OS/lang."""
+    if os_type == "Mac":
+        base = [
+            ("Samantha", "en-US"), ("Alex", "en-US"), ("Daniel", "en-GB"),
+            ("Ting-Ting", "zh-CN"), ("Kyoko", "ja-JP"),
+        ]
+    else:
+        base = [
+            ("Microsoft David - English (United States)", "en-US"),
+            ("Microsoft Zira - English (United States)", "en-US"),
+            ("Microsoft Hazel - English (United Kingdom)", "en-GB"),
+            ("Microsoft Huihui - Chinese (Simplified, PRC)", "zh-CN"),
+            ("Microsoft Haruka - Japanese (Japan)", "ja-JP"),
+        ]
+    want = {primary_lang.lower()} | {l.lower() for l in langs}
+    out = []
+    for name, lang in base:
+        if lang.lower() in want or lang.lower().split("-")[0] in {w.split("-")[0] for w in want}:
+            out.append({"voiceURI": name, "name": name, "lang": lang, "localService": True, "default": not out})
+    if not out:
+        out = [{"voiceURI": base[0][0], "name": base[0][0], "lang": base[0][1], "localService": True, "default": True}]
+    return out
+
+
 def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     """Build deterministic per-profile JS environment override payload (v2.2)."""
     seed_bytes = hashlib.sha256(f"mpbh-env-{profile_id}".encode("utf-8")).digest()
@@ -302,6 +327,9 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
         "audioNoise": audio_noise,
         "rectNoise": rect_noise,
         "mediaDevices": media_devices,
+        "dpr": float(fp.get("dpr") or 1),
+        "audioSampleRate": int(fp.get("audio_sample_rate") or 48000),
+        "voices": _build_voices(os_type, primary_lang, langs),
     }
 
     cfg_json = json.dumps(config, ensure_ascii=False)
@@ -389,6 +417,74 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
   defGetter(Screen.prototype, 'colorDepth', () => 24);
   defGetter(Screen.prototype, 'pixelDepth', () => 24);
 
+  // 1b. DPR / screen orientation / matchMedia coherence with configured screen
+  try {{
+    Object.defineProperty(window, 'devicePixelRatio', {{ get: maskFn(function () {{ return cfg.dpr; }}, 'get devicePixelRatio', 0), configurable: true }});
+  }} catch (_) {{}}
+  if (typeof ScreenOrientation !== 'undefined') {{
+    defGetter(ScreenOrientation.prototype, 'type', () => (cfg.sw >= cfg.sh ? 'landscape-primary' : 'portrait-primary'));
+    defGetter(ScreenOrientation.prototype, 'angle', () => 0);
+  }}
+  if (typeof window !== 'undefined' && window.matchMedia) {{
+    const origMatchMedia = window.matchMedia.bind(window);
+    const isLandscape = cfg.sw >= cfg.sh;
+    const evalFeature = (name, value) => {{
+      const n = name.trim().toLowerCase();
+      const v = String(value || '').trim().toLowerCase();
+      const px = (s) => parseFloat(s) || 0;
+      if (n === 'device-width') return px(v) === cfg.sw;
+      if (n === 'device-height') return px(v) === cfg.sh;
+      if (n === 'min-device-width') return cfg.sw >= px(v);
+      if (n === 'max-device-width') return cfg.sw <= px(v);
+      if (n === 'min-device-height') return cfg.sh >= px(v);
+      if (n === 'max-device-height') return cfg.sh <= px(v);
+      if (n === 'orientation') return v === (isLandscape ? 'landscape' : 'portrait');
+      if (n === 'resolution' || n === 'min-resolution' || n === 'max-resolution') {{
+        let d = px(v);
+        if (v.endsWith('dppx') || v.endsWith('x')) d = px(v);
+        else if (v.endsWith('dpi')) d = px(v) / 96;
+        else if (v.endsWith('dpcm')) d = px(v) / 37.8;
+        if (n === 'resolution') return Math.abs(d - cfg.dpr) < 0.01;
+        if (n === 'min-resolution') return cfg.dpr >= d - 0.01;
+        return cfg.dpr <= d + 0.01;
+      }}
+      return null;
+    }};
+    const evalQuery = (q) => {{
+      const s = String(q || '').trim();
+      const parts = s.split(/\s+and\s+/i);
+      let allKnown = true;
+      for (const part of parts) {{
+        const m = part.match(/^\(\s*([a-z-]+)\s*:\s*([^)]+)\)$/i);
+        if (!m) {{ allKnown = false; break; }}
+        const r = evalFeature(m[1], m[2]);
+        if (r === null) {{ allKnown = false; break; }}
+        if (!r) return {{ known: true, matches: false }};
+      }}
+      return {{ known: allKnown, matches: allKnown }};
+    }};
+    const fakeMQL = (matches) => ({{
+      matches: !!matches,
+      media: '',
+      onchange: null,
+      addListener() {{}}, removeListener() {{}},
+      addEventListener() {{}}, removeEventListener() {{}},
+      dispatchEvent() {{ return false; }},
+    }});
+    try {{
+      const patchedMM = maskFn(function matchMedia(query) {{
+        const res = evalQuery(query);
+        if (res.known) {{
+          const mql = fakeMQL(res.matches);
+          mql.media = String(query);
+          return mql;
+        }}
+        return origMatchMedia(query);
+      }}, 'matchMedia', 1);
+      window.matchMedia = patchedMM;
+    }} catch (_) {{}}
+  }}
+
   // 2. Cohesive WebGL1 & WebGL2 parameter spoofing
   const patchWebGL = (proto, isWebGL2) => {{
     if (!proto) return;
@@ -421,8 +517,36 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
       }},
     }}).getParameter);
   }};
-  if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype, false);
-  if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype, true);
+  const patchWebGLDebug = (proto) => {{
+    if (!proto) return;
+    patchMethod(proto, 'getExtension', (orig) => ({{
+      getExtension(name) {{
+        const ext = orig.apply(this, arguments);
+        if (ext && String(name).toLowerCase() === 'webgl_debug_renderer_info') {{
+          try {{
+            const spoofed = Object.create(Object.getPrototypeOf(ext));
+            Object.defineProperties(spoofed, {{
+              UNMASKED_VENDOR_WEBGL: {{ value: 37445, enumerable: true }},
+              UNMASKED_RENDERER_WEBGL: {{ value: 37446, enumerable: true }},
+            }});
+            return spoofed;
+          }} catch (_) {{}}
+        }}
+        return ext;
+      }},
+    }}).getExtension);
+    patchMethod(proto, 'getSupportedExtensions', (orig) => ({{
+      getSupportedExtensions() {{
+        const list = orig.apply(this, arguments);
+        if (!Array.isArray(list)) return list;
+        // Keep the host list but guarantee the debug extension is present (some
+        // drivers hide it); dedupe to avoid doubling.
+        return Array.from(new Set(list.concat(['WEBGL_debug_renderer_info'])));
+      }},
+    }}).getSupportedExtensions);
+  }};
+  if (typeof WebGLRenderingContext !== 'undefined') {{ patchWebGL(WebGLRenderingContext.prototype, false); patchWebGLDebug(WebGLRenderingContext.prototype); }}
+  if (typeof WebGL2RenderingContext !== 'undefined') {{ patchWebGL(WebGL2RenderingContext.prototype, true); patchWebGLDebug(WebGL2RenderingContext.prototype); }}
 
   // 3. Canvas getImageData + non-mutating toDataURL / toBlob / OffscreenCanvas noise
   if (cfg.canvasNoise && typeof CanvasRenderingContext2D !== 'undefined') {{
@@ -510,6 +634,13 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     }}
   }}
 
+  // 3b. AudioContext scalars (sampleRate / baseLatency / outputLatency) coherent with cfg
+  if (typeof BaseAudioContext !== 'undefined') {{
+    defGetter(BaseAudioContext.prototype, 'sampleRate', () => cfg.audioSampleRate);
+    defGetter(BaseAudioContext.prototype, 'baseLatency', () => 0.01);
+    defGetter(BaseAudioContext.prototype, 'outputLatency', () => 0.02);
+  }}
+
   // 4. AudioBuffer channel noise (WeakSet avoids setting visible property on Float32Array)
   if (cfg.audioNoise && typeof AudioBuffer !== 'undefined') {{
     const noisedBuffers = new WeakSet();
@@ -576,6 +707,29 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
         return adjustRect(orig.apply(this, arguments));
       }},
     }}).getBoundingClientRect);
+  }}
+
+  // 6b. SpeechSynthesis voices + WebGPU adapter (avoid leaking host voices/GPU)
+  if (typeof SpeechSynthesis !== 'undefined' && SpeechSynthesis.prototype.getVoices) {{
+    const buildVoices = () => cfg.voices.map((v) => {{
+      const voice = Object.create(typeof SpeechSynthesisVoice !== 'undefined' ? SpeechSynthesisVoice.prototype : Object.prototype);
+      Object.defineProperties(voice, {{
+        voiceURI: {{ value: v.voiceURI, enumerable: true }},
+        name: {{ value: v.name, enumerable: true }},
+        lang: {{ value: v.lang, enumerable: true }},
+        localService: {{ value: !!v.localService, enumerable: true }},
+        default: {{ value: !!v.default, enumerable: true }},
+      }});
+      return voice;
+    }});
+    patchMethod(SpeechSynthesis.prototype, 'getVoices', () => ({{
+      getVoices() {{ return buildVoices(); }},
+    }}).getVoices);
+  }}
+  if (typeof GPU !== 'undefined' && GPU.prototype && GPU.prototype.requestAdapter) {{
+    patchMethod(GPU.prototype, 'requestAdapter', () => ({{
+      requestAdapter() {{ return Promise.resolve(null); }},
+    }}).requestAdapter);
   }}
 
   // 7. Normalized Battery status for desktop consistency
