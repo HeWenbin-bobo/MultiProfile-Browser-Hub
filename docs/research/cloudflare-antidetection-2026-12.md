@@ -1,6 +1,6 @@
 # Cloudflare 反检测研究报告（2026-12-22）
 
-> 状态：研究分支 `research/cloudflare-antidetection`，**只做研究与文档，未改产品代码**。
+> 状态：研究分支 `research/cloudflare-antidetection`；§4 的注入痕迹与 WebGL/UA-CH 偏差已按 §5 第 1–3 项完成修复（见 §7 实施记录），未改版本号（仍 2.3.0，待并入 v2.4）。
 > 范围：核对用户提供的社区调研清单与 Thunderbit 文章、补充 `zhaotoday/fingerprint-browser` 资源库中的开源项目、梳理 Cloudflare 检测层，并用本项目 v2.3.0 与真实 Chrome 158 在本机做了实测。所有仓库星标/许可/最近提交均于 2026-12-22 通过 GitHub API 实时查询。
 
 ## 1. 结论速览
@@ -157,3 +157,27 @@
 - 本机实测记录：真实 Chrome 158.0.8127.108（Windows 11），隔离后端临时目录，项目 v2.3.0；测试页面 `bot-detector.rebrowser.net`、`nowsecure.nl`、`nopecha.com/demo/cloudflare`；出口 IP `112.91.153.82`（广州联通，ipinfo.io）。
 
 > 合规提示：本报告仅用于授权测试、隐私保护学习与自家站点的反检测评估；对第三方站点使用自动化/绕过手段可能违反其 ToS，风险自负。
+
+## 7. 实施记录（2026-12-22，本分支）
+
+按 §5 第 1–3 项完成代码修改并实测，未升版本号（仍 2.3.0，待并入 v2.4）：
+
+- **JS 注入可检测痕迹修复**（`cdp_helper.py`）：
+  - `defGetter` 改为先调用原生 getter 再返回伪装值：错误 `this`（`Object.create(null)` / `{}` / `Object.create(Proto.prototype)`）现在与原生一致抛 `TypeError: Illegal invocation`；描述符的 `enumerable` 沿用原生。
+  - `matchMedia` 改为 method-shorthand 包装（无自有 `prototype`、`toString` 为 `[object native code]`）；`this` 不是 `undefined`/`null`/`window` 时抛 `TypeError: Illegal invocation`（与 Chrome 158 实测一致）；命中查询时返回真实 `MediaQueryList` 的 `Proxy`（`instanceof`/原型/`media`/事件方法均原生，`matches` 被覆盖且无自有属性），未命中走原生。
+  - `devicePixelRatio` getter 改 method shorthand（`name='get devicePixelRatio'`、`enumerable:true`）。
+  - WebGL `getParameter` 先调原生（品牌检查）再返回伪装值；`getExtension('WEBGL_debug_renderer_info')` 按 context 用 `WeakMap` 缓存同一对象，常量留在原型（与原生一致：同 context 同对象、跨 context 不同对象、无自有属性）。
+  - `getVoices()` 改为：语音值经 `SpeechSynthesisVoice.prototype` 原型 getter + `WeakMap` 数据（对象无自有属性），每次返回新数组但语音对象同一身份；先调原生做品牌检查。
+  - Worker 脚本 `defGetter` 同样加入原生 getter 品牌检查。
+- **WebGL 指纹值修复**（`cdp_helper.py` `_build_webgl_profile`）：
+  - 默认 NVIDIA：`vendor = "Google Inc. (NVIDIA)"`，`renderer = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"`；Intel：`Google Inc. (Intel)` + `ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)`；AMD：`Google Inc. (AMD)` + `ANGLE (AMD, AMD Radeon RX 6700 XT (0x000073DF) ...)`；Apple：`Google Inc. (Apple)` + `ANGLE (Apple, ANGLE Metal Renderer: Apple M2/M3, Unspecified Version)`；传入 `ANGLE (...)` 字符串时原样使用。
+  - `MAX_VERTEX_UNIFORM_VECTORS` 由 4096 改为真实值 4095。
+- **预设与校验**（`backend.py` / `static/index.html`）：
+  - `_EXTRA_ARGS_BLOCKED_PREFIXES` 增加 `--headless`（无头模式会被直接挑战）；`--fingerprint*` 仍允许（外部内核预设需要）。
+  - fingerprint-chromium 预设扩展为：`--fingerprint=<id> --fingerprint-platform=<os> --fingerprint-brand=Chrome --fingerprint-hardware-concurrency=<n> --lang=<lang> --accept-lang=<list> [--timezone=<tz>]`；编辑页新增 AMD 选项与 NVIDIA 标签更新，并提示时区应与代理 IP 一致、内核级指纹与 CDP 注入建议二选一。
+  - `generate_random_environment` 的 WebGL 选项去掉无型号的 "Google Inc. (NVIDIA)" 泛型（保留 RTX 3060 / Intel Iris Xe / AMD RX 6700 XT）。
+- **测试**：`tests/test_cdp_helpers.py` 新增 `TestWebglProfile`（3 用例）与 `TestTamperResistanceMarkers`；`tests/test_backend_security.py` 新增 `extra_args` 拦截 `--headless` / 放行 fingerprint 预设与 WebGL 默认值校验，共 24 用例。
+- **实测结果**（真实 Chrome 158 + 隔离后端）：
+  - 探针：getter 错误 `this` 抛 TypeError、`matchMedia` 无自有 `prototype` 且错误 `this` 抛错、`MediaQueryList` 原型/instanceof 正确、WebGL 扩展同 context 同对象且无自有属性、`vendor="Google Inc. (NVIDIA)"`、`renderer="ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"`、`MAX_VERTEX_UNIFORM_VECTORS=4095`、voices 跨调用同对象/无自有属性、AudioContext `sampleRate` 错误 `this` 抛错、Worker 仍被覆盖。
+  - `bot-detector.rebrowser.net`：20 项无红（`nativeTampering` 等仍绿）；`nowsecure.nl` 仍通过并下发 `cf_clearance`。
+  - `extra_args="--headless=new"` 被拒；fingerprint-chromium 完整预设被接受；`/` 页面含新预设与提示。

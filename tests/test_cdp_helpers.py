@@ -96,5 +96,50 @@ class TestScriptsSyntax(unittest.TestCase):
             self.assertIn(marker, s)
 
 
+class TestWebglProfile(unittest.TestCase):
+    def test_nvidia_vendor_and_angle_renderer_shape(self):
+        wg = cdp_helper._build_webgl_profile("Google Inc. (NVIDIA)", 0)
+        self.assertEqual(wg["vendor"], "Google Inc. (NVIDIA)")
+        self.assertTrue(wg["renderer"].startswith("ANGLE (NVIDIA, NVIDIA GeForce"))
+        self.assertIn("Direct3D11 vs_5_0 ps_5_0, D3D11)", wg["renderer"])
+        self.assertEqual(wg["maxVertexUniformVectors"], 4095)
+
+    def test_intel_amd_apple_vendors(self):
+        intel = cdp_helper._build_webgl_profile("Google Inc. (Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)", 0)
+        self.assertEqual(intel["vendor"], "Google Inc. (Intel)")
+        self.assertTrue(intel["renderer"].startswith("ANGLE (Intel, Intel(R) Iris(R) Xe Graphics"))
+        amd = cdp_helper._build_webgl_profile("Google Inc. (AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0)", 0)
+        self.assertEqual(amd["vendor"], "Google Inc. (AMD)")
+        apple = cdp_helper._build_webgl_profile("Google Inc. (Apple M2)", 0)
+        self.assertEqual(apple["vendor"], "Google Inc. (Apple)")
+        self.assertTrue(apple["renderer"].startswith("ANGLE (Apple, ANGLE Metal Renderer: Apple M2"))
+        self.assertEqual(apple["maxVertexUniformVectors"], 4095)
+
+    def test_explicit_angle_string_kept_verbatim(self):
+        raw = "ANGLE (NVIDIA, NVIDIA GeForce RTX 5090 D (0x00002B87) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        wg = cdp_helper._build_webgl_profile(raw, 0)
+        self.assertEqual(wg["renderer"], raw)
+        self.assertEqual(wg["vendor"], "Google Inc. (NVIDIA)")
+
+
+class TestTamperResistanceMarkers(unittest.TestCase):
+    def test_script_keeps_native_brand_checks_and_identity(self):
+        fp = {"os": "Windows", "screen": "1280x720", "lang": "en-US,en;q=0.9",
+              "webgl_vendor": "Google Inc. (NVIDIA)", "canvas_noise": True,
+              "audio_noise": True, "timezone": "Auto", "dpr": 1.25}
+        s = cdp_helper.build_environment_script("1", fp)
+        # getter wrapper calls the original getter first (Illegal invocation for wrong this)
+        self.assertIn("if (origGet) origGet.call(this);", s)
+        # matchMedia is a method-shorthand wrapper, no `function matchMedia(`
+        self.assertNotIn("function matchMedia(", s)
+        self.assertIn("matchMedia(query) {", s)
+        # debug renderer extension cached per context via WeakMap
+        self.assertIn("debugExtByContext = new WeakMap()", s)
+        # voices cached on prototype getters via WeakMap
+        self.assertIn("voiceData = new WeakMap()", s)
+        # native brand checks run before spoofed WebGL values
+        self.assertIn("const nativeResult = orig.apply(this, arguments);", s)
+
+
 if __name__ == "__main__":
     unittest.main()

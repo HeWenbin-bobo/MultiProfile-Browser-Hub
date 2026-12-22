@@ -650,8 +650,9 @@
               <div>
                 <label class="field-label">WebGL 渲染器</label>
                 <select v-model="editForm.environment.webgl_vendor" class="select-ctrl" style="width:100%;">
-                  <option value="Google Inc. (NVIDIA)">NVIDIA Generic</option>
+                  <option value="Google Inc. (NVIDIA)">NVIDIA RTX 3060</option>
                   <option value="Google Inc. (Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)">Intel Iris Xe</option>
+                  <option value="Google Inc. (AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0)">AMD Radeon RX 6700 XT</option>
                   <option value="Google Inc. (Apple M2)">Apple M2 GPU</option>
                   <option value="Google Inc. (Apple M3)">Apple M3 GPU</option>
                 </select>
@@ -663,6 +664,7 @@
                 <select v-model="editForm.environment.timezone" class="select-ctrl mono" style="width:100%;">
                   <option v-for="tz in timezonePresets" :key="tz" :value="tz">{{ tz === 'Auto' ? 'Auto (跟随系统)' : tz }}</option>
                 </select>
+                <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">建议与代理出口 IP 所在国家/地区一致；时区、语言与 IP 地理位置矛盾会被风控综合评分注意。</div>
               </div>
               <div>
                 <label class="field-label">独立浏览器内核（可选 · 区分引擎/TLS）</label>
@@ -687,7 +689,7 @@
                 <button type="button" class="btn btn-sm btn-secondary" @click="applyKernelPreset('clearcote')" title="填入 Clearcote 推荐参数">填入 Clearcote 预设</button>
                 <button type="button" class="btn btn-sm btn-secondary" @click="applyKernelPreset('fingerprint')" title="填入 fingerprint-chromium 推荐参数">填入 fingerprint-chromium 预设</button>
               </div>
-              <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">提示：仅当「独立浏览器内核」指向对应内核时才生效；预设使用本配置 id 作为确定性 seed。</div>
+              <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">提示：仅当「独立浏览器内核」指向对应内核时才生效；预设使用本配置 id 作为确定性 seed。fingerprint-chromium 预设会同时带上当前配置的语言/时区/核心数与 <code>--fingerprint-brand=Chrome</code>（其内核级指纹会与本项目 CDP 注入叠加，建议仅二选一使用）。</div>
             </div>
             <div><label class="field-label">User-Agent</label><textarea v-model="editForm.environment.ua" rows="2" class="textarea-ctrl mono" style="font-size:11px;"></textarea></div>
             <div class="form-grid-2">
@@ -1356,8 +1358,22 @@
         const applyKernelPreset = (kind) => {
           const id = editForm.id || 'new';
           const os = editForm.environment?.os === 'Mac' ? 'macos' : 'windows';
+          const tz = (editForm.environment?.timezone && editForm.environment.timezone !== 'Auto') ? editForm.environment.timezone : '';
+          const lang = (editForm.environment?.lang || 'en-US').split(',')[0].trim() || 'en-US';
+          const acceptLang = (editForm.environment?.lang || 'en-US').split(',').map(s => s.split(';')[0].trim()).filter(Boolean).join(',');
           if (kind === 'clearcote') {
             editForm.extra_args = `--fingerprint=mpbh-${id} --fingerprint-platform=${os} --fingerprint-tls-profile=chrome-151`;
+          } else if (kind === 'fingerprint') {
+            const parts = [
+              `--fingerprint=${id}`,
+              `--fingerprint-platform=${os}`,
+              `--fingerprint-brand=Chrome`,
+              `--fingerprint-hardware-concurrency=${editForm.environment?.hardware_concurrency || 8}`,
+              `--lang=${lang}`,
+              `--accept-lang=${acceptLang}`,
+            ];
+            if (tz) parts.push(`--timezone=${tz}`);
+            editForm.extra_args = parts.join(' ');
           } else {
             editForm.extra_args = `--fingerprint=${id}`;
           }

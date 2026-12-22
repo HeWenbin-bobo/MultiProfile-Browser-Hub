@@ -121,6 +121,22 @@ class TestBackendSecurity(unittest.TestCase):
         st, body = self.fx.request("/api/open-folder?path=" + urllib.parse.quote("/etc"), "POST", self.h())
         self.assertFalse(json.loads(body)["success"])
 
+    def test_extra_args_blocks_headless_and_allows_fingerprint_preset(self):
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(),
+                                   {"name": "headless", "extra_args": "--headless=new"})
+        data = json.loads(body)
+        self.assertFalse(data["success"])
+        self.assertIn("--headless", data["error"])
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(),
+                                   {"name": "fp", "extra_args": "--fingerprint=mpbh-1 --fingerprint-brand=Chrome --fingerprint-platform=windows"})
+        self.assertTrue(json.loads(body)["success"])
+
+    def test_webgl_profile_defaults_are_realistic(self):
+        import cdp_helper
+        wg = cdp_helper._build_webgl_profile("Google Inc. (NVIDIA)", 0)
+        self.assertEqual(wg["vendor"], "Google Inc. (NVIDIA)")
+        self.assertIn("Direct3D11", wg["renderer"])
+
 
 class TestCorruptProfiles(unittest.TestCase):
     def test_corrupt_profiles_refused_and_backed_up(self):

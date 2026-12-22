@@ -194,27 +194,60 @@ def _derive_hex(profile_id: str, label: str) -> str:
 
 
 def _build_webgl_profile(webgl_raw: str, seed_int: int) -> Dict[str, Any]:
-    if "(" in webgl_raw and webgl_raw.endswith(")"):
-        vendor = webgl_raw.split("(", 1)[0].strip() or "Google Inc."
-        renderer = f"ANGLE ({webgl_raw})" if not webgl_raw.startswith("ANGLE") else webgl_raw
-    else:
-        vendor = "Google Inc."
-        renderer = webgl_raw or "ANGLE (Google Inc., NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)"
+    """Build a realistic WebGL vendor/renderer pair from the configured GPU label.
 
-    low = renderer.lower()
-    if "intel" in low:
-        max_tex = 16384 if (seed_int % 3 != 0) else 8192
-        max_vp = 16384
-        max_varying = 30
-    elif "apple" in low:
-        max_tex = 16384
+    Chrome on Windows reports UNMASKED_VENDOR_WEBGL as "Google Inc. (<vendor>)"
+    and UNMASKED_RENDERER_WEBGL as
+    "ANGLE (<vendor>, <GPU model> (0x<device id>) Direct3D11 vs_5_0 ps_5_0, D3D11)".
+    Accepts both the UI presets ("Google Inc. (NVIDIA)", "Google Inc. (Apple M2)")
+    and an explicit ANGLE renderer string (used verbatim, vendor inferred).
+    """
+    raw = (webgl_raw or "").strip()
+    low = raw.lower()
+
+    def _renderer_for(vendor_key: str, fallback: str) -> str:
+        if raw.lower().startswith("angle ("):
+            return raw
+        if vendor_key == "apple":
+            model = "Apple M3" if "m3" in low else "Apple M2"
+            return f"ANGLE (Apple, ANGLE Metal Renderer: {model}, Unspecified Version)"
+        if vendor_key == "intel":
+            return "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        if vendor_key == "amd":
+            return "ANGLE (AMD, AMD Radeon RX 6700 XT (0x000073DF) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        return fallback
+
+    if "apple" in low:
+        key = "apple"
+        vendor = "Google Inc. (Apple)"
+        renderer = _renderer_for(key, "")
+    elif "intel" in low:
+        key = "intel"
+        vendor = "Google Inc. (Intel)"
+        renderer = _renderer_for(key, "")
+    elif "amd" in low or "radeon" in low:
+        key = "amd"
+        vendor = "Google Inc. (AMD)"
+        renderer = _renderer_for(key, "")
+    else:
+        key = "nvidia"
+        vendor = "Google Inc. (NVIDIA)"
+        renderer = _renderer_for(
+            key,
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        )
+
+    if key == "apple":
         max_vp = 16384
         max_varying = 31
-    else:
-        max_tex = 16384
+    elif key == "nvidia":
         max_vp = 32767 if (seed_int % 2 == 0) else 16384
         max_varying = 30
+    else:
+        max_vp = 16384
+        max_varying = 30
 
+    max_tex = 16384
     return {
         "vendor": vendor,
         "renderer": renderer,
@@ -223,7 +256,7 @@ def _build_webgl_profile(webgl_raw: str, seed_int: int) -> Dict[str, Any]:
         "maxCubeMapTextureSize": max_tex,
         "maxVertexAttribs": 16,
         "maxVaryingVectors": max_varying,
-        "maxVertexUniformVectors": 4096,
+        "maxVertexUniformVectors": 4095,
         "maxFragmentUniformVectors": 1024,
         "maxTextureImageUnits": 16,
         "maxCombinedTextureImageUnits": 32,
@@ -378,12 +411,22 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     }};
   }}
 
+  // Wrap a native accessor: call the original getter first so a wrong `this`
+  // still throws TypeError: Illegal invocation exactly like the native getter.
   const defGetter = (obj, prop, getter) => {{
     try {{
-      const fn = maskFn(getter, 'get ' + prop, 0);
+      const desc = Object.getOwnPropertyDescriptor(obj, prop);
+      const origGet = desc && typeof desc.get === 'function' ? desc.get : null;
+      const holder = {{
+        get [prop]() {{
+          if (origGet) origGet.call(this);
+          return getter.call(this);
+        }},
+      }};
+      const fn = maskFn(Object.getOwnPropertyDescriptor(holder, prop).get, 'get ' + prop, 0);
       Object.defineProperty(obj, prop, {{
         get: fn,
-        enumerable: true,
+        enumerable: desc ? desc.enumerable : true,
         configurable: true,
       }});
     }} catch (_) {{}}
@@ -419,7 +462,12 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
 
   // 1b. DPR / screen orientation / matchMedia coherence with configured screen
   try {{
-    Object.defineProperty(window, 'devicePixelRatio', {{ get: maskFn(function () {{ return cfg.dpr; }}, 'get devicePixelRatio', 0), configurable: true }});
+    const dprHolder = {{ get devicePixelRatio() {{ return cfg.dpr; }} }};
+    Object.defineProperty(window, 'devicePixelRatio', {{
+      get: maskFn(Object.getOwnPropertyDescriptor(dprHolder, 'devicePixelRatio').get, 'get devicePixelRatio', 0),
+      enumerable: true,
+      configurable: true,
+    }});
   }} catch (_) {{}}
   if (typeof ScreenOrientation !== 'undefined') {{
     defGetter(ScreenOrientation.prototype, 'type', () => (cfg.sw >= cfg.sh ? 'landscape-primary' : 'portrait-primary'));
@@ -463,24 +511,37 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
       }}
       return {{ known: allKnown, matches: allKnown }};
     }};
-    const fakeMQL = (matches) => ({{
-      matches: !!matches,
-      media: '',
-      onchange: null,
-      addListener() {{}}, removeListener() {{}},
-      addEventListener() {{}}, removeEventListener() {{}},
-      dispatchEvent() {{ return false; }},
-    }});
     try {{
-      const patchedMM = maskFn(function matchMedia(query) {{
-        const res = evalQuery(query);
-        if (res.known) {{
-          const mql = fakeMQL(res.matches);
-          mql.media = String(query);
-          return mql;
-        }}
-        return origMatchMedia(query);
-      }}, 'matchMedia', 1);
+      const mmHolder = {{
+        matchMedia(query) {{
+          // Native matchMedia throws Illegal invocation for a wrong `this` but
+          // accepts undefined/null/window (probed in Chrome 158).
+          if (this !== undefined && this !== null && this !== window) {{
+            throw new TypeError('Illegal invocation');
+          }}
+          const res = evalQuery(query);
+          if (res.known) {{
+            try {{
+              // Proxy the real MediaQueryList: keeps instanceof/prototype/media and
+              // event methods, while overriding `matches` without own properties.
+              const real = origMatchMedia(String(query));
+              return new Proxy(real, {{
+                get(target, prop) {{
+                  if (prop === 'matches') return !!res.matches;
+                  const value = Reflect.get(target, prop, target);
+                  if (typeof value !== 'function') return value;
+                  const bound = value.bind(target);
+                  try {{ maskFn(bound, String(prop), value.length); }} catch (_) {{}}
+                  return bound;
+                }},
+                set(target, prop, value) {{ return Reflect.set(target, prop, value, target); }},
+              }});
+            }} catch (_) {{}}
+          }}
+          return origMatchMedia(query);
+        }},
+      }};
+      const patchedMM = maskFn(mmHolder.matchMedia, 'matchMedia', 1);
       window.matchMedia = patchedMM;
     }} catch (_) {{}}
   }}
@@ -491,6 +552,8 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     const wg = cfg.webgl;
     patchMethod(proto, 'getParameter', (orig) => ({{
       getParameter(param) {{
+        // Native brand check: throws TypeError: Illegal invocation for a wrong `this`.
+        const nativeResult = orig.apply(this, arguments);
         switch (param) {{
           case 37445: return wg.vendor;
           case 37446: return wg.renderer;
@@ -512,23 +575,27 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
           case 35724: return isWebGL2
             ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)'
             : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
-          default: return orig.apply(this, arguments);
+          default: return nativeResult;
         }}
       }},
     }}).getParameter);
   }};
   const patchWebGLDebug = (proto) => {{
     if (!proto) return;
+    // Native Chrome returns the same WEBGL_debug_renderer_info object for repeated
+    // calls on one context (a fresh object with the same prototype per context);
+    // the constants live on the prototype, not as own properties.
+    const debugExtByContext = new WeakMap();
     patchMethod(proto, 'getExtension', (orig) => ({{
       getExtension(name) {{
         const ext = orig.apply(this, arguments);
         if (ext && String(name).toLowerCase() === 'webgl_debug_renderer_info') {{
           try {{
-            const spoofed = Object.create(Object.getPrototypeOf(ext));
-            Object.defineProperties(spoofed, {{
-              UNMASKED_VENDOR_WEBGL: {{ value: 37445, enumerable: true }},
-              UNMASKED_RENDERER_WEBGL: {{ value: 37446, enumerable: true }},
-            }});
+            let spoofed = debugExtByContext.get(this);
+            if (!spoofed) {{
+              spoofed = Object.create(Object.getPrototypeOf(ext));
+              debugExtByContext.set(this, spoofed);
+            }}
             return spoofed;
           }} catch (_) {{}}
         }}
@@ -640,6 +707,11 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     defGetter(BaseAudioContext.prototype, 'baseLatency', () => 0.01);
     defGetter(BaseAudioContext.prototype, 'outputLatency', () => 0.02);
   }}
+  if (typeof AudioContext !== 'undefined' && AudioContext.prototype) {{
+    patchMethod(AudioContext.prototype, 'close', (orig) => ({{
+      close() {{ return orig.apply(this, arguments); }},
+    }}).close);
+  }}
 
   // 4. AudioBuffer channel noise (WeakSet avoids setting visible property on Float32Array)
   if (cfg.audioNoise && typeof AudioBuffer !== 'undefined') {{
@@ -711,19 +783,51 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
 
   // 6b. SpeechSynthesis voices + WebGPU adapter (avoid leaking host voices/GPU)
   if (typeof SpeechSynthesis !== 'undefined' && SpeechSynthesis.prototype.getVoices) {{
-    const buildVoices = () => cfg.voices.map((v) => {{
-      const voice = Object.create(typeof SpeechSynthesisVoice !== 'undefined' ? SpeechSynthesisVoice.prototype : Object.prototype);
-      Object.defineProperties(voice, {{
-        voiceURI: {{ value: v.voiceURI, enumerable: true }},
-        name: {{ value: v.name, enumerable: true }},
-        lang: {{ value: v.lang, enumerable: true }},
-        localService: {{ value: !!v.localService, enumerable: true }},
-        default: {{ value: !!v.default, enumerable: true }},
+    const voiceProto = typeof SpeechSynthesisVoice !== 'undefined' ? SpeechSynthesisVoice.prototype : null;
+    const voiceData = new WeakMap();
+    let voices;
+    if (voiceProto) {{
+      // Native voices have no own properties: values come from prototype getters.
+      for (const prop of ['voiceURI', 'name', 'lang', 'localService', 'default']) {{
+        try {{
+          const holder = {{
+            get [prop]() {{
+              const d = voiceData.get(this);
+              if (!d) throw new TypeError('Illegal invocation');
+              return d[prop];
+            }},
+          }};
+          Object.defineProperty(voiceProto, prop, {{
+            get: maskFn(Object.getOwnPropertyDescriptor(holder, prop).get, 'get ' + prop, 0),
+            enumerable: true,
+            configurable: true,
+          }});
+        }} catch (_) {{}}
+      }}
+      voices = cfg.voices.map((v) => {{
+        const voice = Object.create(voiceProto);
+        voiceData.set(voice, v);
+        return voice;
       }});
-      return voice;
-    }});
-    patchMethod(SpeechSynthesis.prototype, 'getVoices', () => ({{
-      getVoices() {{ return buildVoices(); }},
+    }} else {{
+      voices = cfg.voices.map((v) => {{
+        const voice = {{}};
+        Object.defineProperties(voice, {{
+          voiceURI: {{ value: v.voiceURI, enumerable: true }},
+          name: {{ value: v.name, enumerable: true }},
+          lang: {{ value: v.lang, enumerable: true }},
+          localService: {{ value: !!v.localService, enumerable: true }},
+          default: {{ value: !!v.default, enumerable: true }},
+        }});
+        return voice;
+      }});
+    }}
+    patchMethod(SpeechSynthesis.prototype, 'getVoices', (orig) => ({{
+      getVoices() {{
+        orig.apply(this, arguments); // native brand check (Illegal invocation for wrong `this`)
+        // Native returns a fresh array each call holding the same voice objects.
+        return voices.slice();
+      }},
     }}).getVoices);
   }}
   if (typeof GPU !== 'undefined' && GPU.prototype && GPU.prototype.requestAdapter) {{
@@ -887,8 +991,20 @@ def build_worker_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
   }} catch (_) {{}}
   const defGetter = (obj, prop, getter) => {{
     try {{
-      const fn = maskFn(getter, 'get ' + prop, 0);
-      Object.defineProperty(obj, prop, {{ get: fn, enumerable: true, configurable: true }});
+      const desc = Object.getOwnPropertyDescriptor(obj, prop);
+      const origGet = desc && typeof desc.get === 'function' ? desc.get : null;
+      const holder = {{
+        get [prop]() {{
+          if (origGet) origGet.call(this);
+          return getter.call(this);
+        }},
+      }};
+      const fn = maskFn(Object.getOwnPropertyDescriptor(holder, prop).get, 'get ' + prop, 0);
+      Object.defineProperty(obj, prop, {{
+        get: fn,
+        enumerable: desc ? desc.enumerable : true,
+        configurable: true,
+      }});
     }} catch (_) {{}}
   }};
   defGetter(WorkerNavigator.prototype, 'hardwareConcurrency', () => cfg.cores);

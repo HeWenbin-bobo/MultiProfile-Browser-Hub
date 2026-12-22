@@ -890,9 +890,9 @@ def generate_random_environment(os_type: str = "Auto", browser_version: str = ""
         )
         webgl_vendors = [
             "Google Inc. (NVIDIA)",
-            "Google Inc. (NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)",
             "Google Inc. (Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0)",
             "Google Inc. (AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0)",
+            "Google Inc. (NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0)",
         ]
 
     return EnvironmentConfig(
@@ -1125,6 +1125,7 @@ _EXTRA_ARGS_BLOCKED_PREFIXES = (
     "--load-extension",
     "--disable-extensions",
     "--profile-directory",
+    "--headless",
 )
 
 

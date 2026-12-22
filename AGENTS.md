@@ -113,9 +113,9 @@
 
 ## 验证
 
-本仓库有自动化测试与 CI：`tests/` 共 18 个用例（`test_cdp_helpers.py` 10 个纯函数/JS 语法用例 + `test_backend_security.py` 8 个隔离后端冒烟用例），`.github/workflows/test.yml` 在 push main / PR 时跑 `py_compile` + `node --check` + `unittest`。每次改动至少完成：
+本仓库有自动化测试与 CI：`tests/` 共 24 个用例（`test_cdp_helpers.py` 16 个纯函数/JS 语法/脚本标记用例 + `test_backend_security.py` 8 个隔离后端冒烟用例），`.github/workflows/test.yml` 在 push main / PR 时跑 `py_compile` + `node --check` + `unittest`。每次改动至少完成：
 
-1. `PYTHONIOENCODING=utf-8 python -m unittest discover -s tests`（18 用例应全绿；`test_backend_security.py` 会起隔离 uvicorn 子进程，不碰仓库 `data/`）。
+1. `PYTHONIOENCODING=utf-8 python -m unittest discover -s tests`（24 用例应全绿；`test_backend_security.py` 会起隔离 uvicorn 子进程，不碰仓库 `data/`）。
 2. `python -m py_compile app_runner.py backend.py cdp_helper.py vault_crypto.py build_github_releases.py`（语法与编译）。
 3. 改 `static/index.html` / `static/test_env.html` 内联脚本后，用 Python 抽出最后一个 `<script>` 块写到临时文件，跑 `node --check <临时文件>`。
 4. 改后端/前端交互时启动冒烟：`pip install -r requirements.txt` 后 `python backend.py`（或 `PORT=9720 python backend.py`），`curl http://127.0.0.1:9720/api/health`，并在浏览器打开 `http://127.0.0.1:9720/` 走一遍受影响页面；改 CDP 注入时用配置窗口打开 `/test-env` 看检测结果。
@@ -145,7 +145,7 @@
 
 ## 升级方向（v2.3.0 已交付；v2.3+ 继续探索）
 
-基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。**本表所有项已实现并随 v2.3.0 发布**；每条保留现状证据、改法与验收判据，供后续回归或二次迭代参考。Cloudflare 专项研究（2026-12-22，未改代码）见 `docs/research/cloudflare-antidetection-2026-12.md`，其 v2.4 候选（JS 注入可检测痕迹、WebGL/UA-CH 值一致性、fingerprint-chromium 预设扩展）见该文档 §4–§5。
+基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。**本表所有项已实现并随 v2.3.0 发布**；每条保留现状证据、改法与验收判据，供后续回归或二次迭代参考。Cloudflare 专项研究（2026-12-22）见 `docs/research/cloudflare-antidetection-2026-12.md`，其 §5 第 1–3 项（JS 注入可检测痕迹、WebGL 值一致性、fingerprint-chromium 预设扩展）已在本分支实施，记录见报告 §7；§5 第 4 项（住宅 IP 与行为节奏）属使用建议/非代码层。
 
 ### 总览
 
@@ -161,7 +161,7 @@
 | P1 | AudioContext `sampleRate`/`baseLatency`/`outputLatency` 为宿主值 | ✅ 已做 | cdp_helper.py | 三个标量与 `AudioBuffer` 长度一致 |
 | P1 | `speechSynthesis.getVoices()` / `navigator.gpu` / `document.fonts` 未覆盖 | ✅ voices/GPU 已做；document.fonts 仍未覆盖（需内核级） | cdp_helper.py 或 README | 页面读取不暴露宿主语音/GPU/字体 |
 | P1 | Worker `Intl` 时区/locale | ✅ 已实测跟随 CDP override | — | Worker 内 `Intl.DateTimeFormat().resolvedOptions()` = Asia/Tokyo / en-US |
-| P2 | 无自动化测试 / 无 CI | ✅ 已做（tests/ 18 用例 + .github/workflows/test.yml） | 新增 `tests/` + `.github/workflows/test.yml` | CI 跑 py_compile + node --check + unittest 全绿 |
+| P2 | 无自动化测试 / 无 CI | ✅ 已做（tests/ 24 用例 + .github/workflows/test.yml） | 新增 `tests/` + `.github/workflows/test.yml` | CI 跑 py_compile + node --check + unittest 全绿 |
 | P2 | 后端重启后不追踪已启动窗口 | ✅ 已做（data/running.json + PID/CDP 双校验恢复） | backend.py `running_processes` | 重启后 `/api/profiles` 能识别或清理旧窗口 |
 | P2 | `app_runner.py` 与 `backend.py` 各有一份 settings 默认值 | ✅ 已做（导入 backend.DEFAULT_SETTINGS） | app_runner.py | 统一导入 `DEFAULT_SETTINGS`，不漂移 |
 | P2 | `/api/profiles` 每 3 秒轮询扫 SQLite Cookies 摘要 | ✅ 已做（15s TTL `_SUMMARY_CACHE`） | backend.py | profile 多时延迟可接受（或加 TTL / 独立接口） |
@@ -205,10 +205,10 @@
 
 ## 现状与已知边界
 
-- 有自动化测试（`tests/` 18 用例）与 CI（`.github/workflows/test.yml`）；本机改动仍按「验证」一节跑编译、语法检查和手工冒烟。
+- 有自动化测试（`tests/` 24 用例）与 CI（`.github/workflows/test.yml`）；本机改动仍按「验证」一节跑编译、语法检查和手工冒烟。
 - 本地 API 已有 Host/Origin 校验与 `X-MPBH-Token` / `Bearer` 鉴权（见「硬约束」），仅放行同源回环 UI；`/api/health` 与静态资源保持开放；`/docs`、`/redoc`、`/openapi.json` 已关闭。
 - 明文敏感字段默认禁止，需在设置页显式勾选 `allow_plaintext_secrets` 才允许在保险库未启用时保存。
 - `profiles.json` / `settings.json` / `vault.meta.json` / `running.json` 已改为原子写（tmp + fsync + os.replace）；没有自动多版本备份（仅有 `.tmp` 失败清理与损坏 `profiles.json` 的 `.corrupt-<ts>` 备份）。
 - `running_processes` 重启后可由 `data/running.json` 恢复（PID + CDP 双校验）；若窗口已退出则清理注册表条目。
 - 外部内核：可把 `browser_executable` 指向自带 C++ 指纹/TLS persona 的 Chromium（如 Clearcote 开源构建，`--fingerprint-tls-profile=chrome-<major>` 通过每配置 `extra_args` 传入；实测其 `--version` 会挂起，已由 manifest 回退兼容）。**Clearcote 实测限制**：它不采纳 CDP `Emulation.setUserAgentOverride` 的 `userAgentMetadata`（品牌列表/平台/平台版本保持原生，品牌只有 `Chromium` + GREASE、没有 `Google Chrome`）；`--fingerprint` 生效（cores/screen/dpr 固定为 4 / 1920x1080 / 1，Canvas 加种子噪声），`--fingerprint-timezone` / `--fingerprint-locale` 不生效（时区/语言靠本项目的 CDP override + `--lang` 兜底）。本项目自身不编译内核、不内置 TLS MITM 代理。
-- **Cloudflare 反检测研究**（2026-12-22，分支 `research/cloudflare-antidetection`，见 `docs/research/cloudflare-antidetection-2026-12.md`）：真实 Chrome 158 + 本项目 CDP 注入在 `bot-detector.rebrowser.net` 20 项检测无红（16 绿 + 4 项需主动调用的占位，`Runtime.enable`/`nativeTampering`/`workerConsistency` 等全绿）；但自写探针发现 JS 注入仍有可检测痕迹（getter 在错误 `this` 上不抛 `Illegal invocation`、`matchMedia` 有自有 `prototype`、`WEBGL_debug_renderer_info` 扩展每次新对象、`getVoices()` 每次新对象），且默认 WebGL 伪装值 `ANGLE (Google Inc. (NVIDIA))` 不符合真实 ANGLE 格式、`MAX_VERTEX_UNIFORM_VECTORS=4096` 与真实 4095 不一致。本机同 IP 下 `nowsecure.nl` 通过、`nopecha.com/demo/cloudflare` 的交互式 Turnstile 真实 Chrome 与项目均未自动通过。外部内核建议优先 `adryfish/fingerprint-chromium`（参数更全：`--fingerprint-brand` / `--fingerprint-platform-version` / `--timezone` 等）而非 Clearcote。上述改进列为 v2.4 候选，本分支只记录未改产品代码。
+- **Cloudflare 反检测研究**（2026-12-22，分支 `research/cloudflare-antidetection`，见 `docs/research/cloudflare-antidetection-2026-12.md`）：真实 Chrome 158 + 本项目 CDP 注入在 `bot-detector.rebrowser.net` 20 项检测无红（`Runtime.enable`/`nativeTampering`/`workerConsistency` 等全绿）。研究发现的 JS 注入可检测痕迹（getter 错误 `this` 不抛 `Illegal invocation`、`matchMedia` 有自有 `prototype`/普通对象返回、`WEBGL_debug_renderer_info` 扩展每次新对象、`getVoices()` 每次新对象）与 WebGL 值偏差（`ANGLE (Google Inc. (NVIDIA))`、`MAX_VERTEX_UNIFORM_VECTORS=4096`）**已在同一分支修复**（报告 §7）：`defGetter` 先调原生 getter 保品牌检查；`matchMedia` method-shorthand + `MediaQueryList` Proxy；WebGL 扩展按 context WeakMap 缓存；voices 原型 getter + WeakMap + 每次新数组；WebGL 默认值改为 `Google Inc. (NVIDIA)` + `ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)`，`MAX_VERTEX_UNIFORM_VECTORS=4095`；`--headless` 加入 `_EXTRA_ARGS_BLOCKED_PREFIXES`；fingerprint-chromium 预设扩展为 `--fingerprint-brand=Chrome` + 并发/语言/时区。外部内核优先 `adryfish/fingerprint-chromium` 而非 Clearcote。本机同 IP 下 `nowsecure.nl` 通过、`nopecha.com/demo/cloudflare` 的交互式 Turnstile 真实 Chrome 与项目均未自动通过。版本号仍 2.3.0，待并入 v2.4。
