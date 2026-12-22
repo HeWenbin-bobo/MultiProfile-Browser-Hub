@@ -47,6 +47,7 @@ from cdp_helper import (
     http_get_json_local,
     import_cookies_via_cdp,
     maintain_cdp_environment,
+    parse_proxy_auth,
     test_proxy_connectivity,
     tile_browser_window_via_cdp,
 )
@@ -212,10 +213,32 @@ def load_settings() -> dict:
     return DEFAULT_SETTINGS.copy()
 
 
+def _write_json_atomic(path: Path, data) -> None:
+    """Write JSON atomically: temp file in same dir + fsync + os.replace.
+
+    Prevents a crash/power loss from leaving a truncated profiles.json or
+    settings.json (previously direct open(..., "w") overwrite).
+    """
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def save_settings(s: dict):
     merged = {**DEFAULT_SETTINGS, **(s or {})}
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(merged, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(SETTINGS_FILE, merged)
 
 
 # ----------------- Cross-Platform Browser Discovery -----------------
@@ -904,8 +927,7 @@ def load_raw_profiles() -> List[dict]:
 
 def save_raw_profiles(profiles: List[dict]):
     cleaned = [_strip_transient_fields(p) for p in profiles]
-    with open(PROFILES_FILE, "w", encoding="utf-8") as f:
-        json.dump(cleaned, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(PROFILES_FILE, cleaned)
 
 
 def load_profiles() -> List[dict]:
@@ -922,8 +944,7 @@ def save_profiles(profiles: List[dict]):
     elif not _plaintext_secrets_allowed():
         if any(_has_secret_fields(p) for p in cleaned):
             raise PermissionError("保险库未启用且未允许明文保存敏感字段，已拒绝写入 profiles.json")
-    with open(PROFILES_FILE, "w", encoding="utf-8") as f:
-        json.dump(cleaned, f, ensure_ascii=False, indent=2)
+    _write_json_atomic(PROFILES_FILE, cleaned)
 
 
 def _locked_error() -> dict:
@@ -1750,7 +1771,13 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
     proxy_mode = profile.get("proxy_mode", settings.get("default_proxy_mode", "direct"))
     proxy_server = (profile.get("proxy_server") or "").strip()
     if proxy_mode == "custom" and proxy_server:
-        cmd.append(f"--proxy-server={proxy_server}")
+        # Chromium rejects inline user:pass@ in --proxy-server (ERR_NO_SUPPORTED_PROXIES);
+        # strip credentials here and answer the auth challenge over CDP Fetch instead.
+        proxy_host, proxy_creds = parse_proxy_auth(proxy_server)
+        if proxy_host:
+            cmd.append(f"--proxy-server={proxy_host}")
+        if proxy_creds:
+            env_cfg["proxy_auth"] = {"username": proxy_creds[0], "password": proxy_creds[1]}
 
     ext_raw = (profile.get("extensions_dir") or "").strip() or (settings.get("extensions_dir") or "").strip()
     ext_dirs = _resolve_extension_dirs(ext_raw)

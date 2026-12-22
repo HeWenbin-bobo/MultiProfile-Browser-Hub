@@ -679,13 +679,116 @@ def build_ua_override_params(fp: Dict[str, Any]) -> dict:
     }
 
 
+def build_worker_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
+    """Build the Worker-context override script (WorkerNavigator has no Screen/Canvas/WebGL).
+
+    Page-level addScriptToEvaluateOnNewDocument does not run in dedicated/shared
+    workers, so WorkerNavigator would leak the real host hardwareConcurrency /
+    language / languages / platform unless we patch the worker target directly
+    (via Target.setAutoAttach filter on the page session, see maintain_cdp_environment).
+    """
+    seed_bytes = hashlib.sha256(f"mpbh-env-{profile_id}".encode("utf-8")).digest()
+    seed_int = int.from_bytes(seed_bytes[:4], "big")
+    os_type = fp.get("os", "Windows")
+    platform_str = "MacIntel" if os_type == "Mac" else "Win32"
+    lang_raw = fp.get("lang", "en-US,en;q=0.9")
+    primary_lang = lang_raw.split(",")[0].strip() or "en-US"
+    langs = [x.split(";")[0].strip() for x in lang_raw.split(",") if x.split(";")[0].strip()] or ["en-US", "en"]
+    hw_cores = fp.get("hardware_concurrency") or [4, 8, 8, 12, 16][seed_int % 5]
+    dev_mem = fp.get("device_memory") or [8, 8, 16][seed_int % 3]
+    config = {
+        "platform": platform_str,
+        "lang": primary_lang,
+        "langs": langs,
+        "cores": int(hw_cores),
+        "memory": int(dev_mem),
+    }
+    cfg_json = json.dumps(config, ensure_ascii=False)
+    return rf"""
+(() => {{
+  const cfg = {cfg_json};
+  if (typeof WorkerNavigator === 'undefined') return;
+  const origToString = Function.prototype.toString;
+  const nativeMap = new WeakMap();
+  const maskFn = (fn, name, length) => {{
+    try {{
+      Object.defineProperty(fn, 'name', {{ value: name, configurable: true }});
+      if (typeof length === 'number') {{
+        Object.defineProperty(fn, 'length', {{ value: length, configurable: true }});
+      }}
+    }} catch (_) {{}}
+    nativeMap.set(fn, 'function ' + name + '() {{ [native code] }}');
+    return fn;
+  }};
+  const patchedToString = maskFn(({{
+    toString() {{
+      if (nativeMap.has(this)) return nativeMap.get(this);
+      return origToString.call(this);
+    }},
+  }}).toString, 'toString', 0);
+  try {{
+    Object.defineProperty(Function.prototype, 'toString', {{
+      value: patchedToString, writable: true, configurable: true, enumerable: false,
+    }});
+  }} catch (_) {{}}
+  const defGetter = (obj, prop, getter) => {{
+    try {{
+      const fn = maskFn(getter, 'get ' + prop, 0);
+      Object.defineProperty(obj, prop, {{ get: fn, enumerable: true, configurable: true }});
+    }} catch (_) {{}}
+  }};
+  defGetter(WorkerNavigator.prototype, 'hardwareConcurrency', () => cfg.cores);
+  defGetter(WorkerNavigator.prototype, 'deviceMemory', () => cfg.memory);
+  defGetter(WorkerNavigator.prototype, 'language', () => cfg.lang);
+  defGetter(WorkerNavigator.prototype, 'languages', () => Object.freeze([...cfg.langs]));
+  defGetter(WorkerNavigator.prototype, 'platform', () => cfg.platform);
+}})();
+"""
+
+
+def parse_proxy_auth(proxy_server: str) -> Tuple[str, Optional[Tuple[str, str]]]:
+    """Split inline `user:pass@` credentials out of a proxy URL.
+
+    Chromium's --proxy-server flag rejects inline credentials
+    (ERR_NO_SUPPORTED_PROXIES), so the URL must be passed without userinfo and
+    credentials supplied through the CDP Fetch.authRequired handler instead.
+    Returns (server_without_credentials, (username, password) or None).
+    """
+    raw = (proxy_server or "").strip()
+    if not raw:
+        return "", None
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw, None
+    if not parsed.username and not parsed.password:
+        return raw, None
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port else ""
+    server = urllib.parse.urlunsplit((parsed.scheme, f"{host}{port}", parsed.path, parsed.query, parsed.fragment))
+    username = urllib.parse.unquote(parsed.username) if parsed.username is not None else ""
+    password = urllib.parse.unquote(parsed.password) if parsed.password is not None else ""
+    return server, (username, password)
+
+
 async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any], proc):
     """Attach to browser CDP and apply per-profile protocol & JS overrides across tabs."""
     script = build_environment_script(profile_id, fp)
+    worker_script = build_worker_environment_script(profile_id, fp)
     ua_params = build_ua_override_params(fp)
     tz_id = (fp.get("timezone") or "").strip()
     lang_raw = (fp.get("lang") or "en-US").split(",")[0].strip()
     locale_id = lang_raw.replace("-", "_") if lang_raw else ""
+    proxy_auth = fp.get("proxy_auth") or None
+    if proxy_auth:
+        pa_user = str(proxy_auth.get("username") or "")
+        pa_pass = str(proxy_auth.get("password") or "")
+    else:
+        pa_user = pa_pass = ""
 
     browser_ws = None
     for _ in range(40):
@@ -726,8 +829,34 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
             await safe_call("Emulation.setTimezoneOverride", {"timezoneId": tz_id}, sid)
         if locale_id:
             await safe_call("Emulation.setLocaleOverride", {"locale": locale_id}, sid)
+        if proxy_auth:
+            # Chromium --proxy-server rejects inline user:pass@; proxy credentials are
+            # answered here via CDP Fetch.authRequired (paused requests are continued
+            # immediately so interception is transparent).
+            await safe_call("Fetch.enable", {
+                "patterns": [{"urlPattern": "*"}],
+                "handleAuthRequests": True,
+            }, sid)
+        # Auto-attach dedicated/shared workers for this page so WorkerNavigator can
+        # be patched before the worker script runs (page-level addScriptToEvaluate
+        # OnNewDocument does not apply inside workers).
+        await safe_call("Target.setAutoAttach", {
+            "autoAttach": True,
+            "waitForDebuggerOnStart": True,
+            "flatten": True,
+            "filter": [{"type": "worker", "exclude": False}],
+        }, sid)
         if evaluate:
             await safe_call("Runtime.evaluate", {"expression": script}, sid)
+
+    async def prepare_worker(sid: str):
+        try:
+            await safe_call("Runtime.evaluate", {"expression": worker_script}, sid)
+        finally:
+            try:
+                await client.call("Runtime.runIfWaitingForDebugger", {}, session_id=sid)
+            except Exception:
+                pass
 
     async def prepare_target(sid: str):
         # New target paused on start: install overrides first, then let the page run.
@@ -744,16 +873,36 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
     def handle_event(msg: dict):
         method = msg.get("method")
         params = msg.get("params", {})
+        ev_sid = msg.get("sessionId") or ""
         if method == "Target.attachedToTarget":
             sid = params.get("sessionId")
             tinfo = params.get("targetInfo", {})
             if sid and tinfo.get("type") in ("page", "iframe"):
                 asyncio.create_task(prepare_target(sid))
+            elif sid and tinfo.get("type") in ("worker", "shared_worker"):
+                asyncio.create_task(prepare_worker(sid))
         elif method == "Target.targetCreated":
             tinfo = params.get("targetInfo", {})
             tid = tinfo.get("targetId")
             if tid and tinfo.get("type") == "page":
                 asyncio.create_task(client.call("Target.attachToTarget", {"targetId": tid, "flatten": True}))
+        elif method == "Fetch.requestPaused":
+            if proxy_auth and ev_sid:
+                rid = params.get("requestId")
+                if rid:
+                    asyncio.create_task(client.call("Fetch.continueRequest", {"requestId": rid}, session_id=ev_sid))
+        elif method == "Fetch.authRequired":
+            if proxy_auth and ev_sid:
+                rid = params.get("requestId")
+                if rid:
+                    asyncio.create_task(client.call("Fetch.continueWithAuth", {
+                        "requestId": rid,
+                        "authChallengeResponse": {
+                            "response": "ProvideCredentials",
+                            "username": pa_user,
+                            "password": pa_pass,
+                        },
+                    }, session_id=ev_sid))
 
     try:
         await client.connect(timeout=3.0)

@@ -67,6 +67,9 @@
 - **保险库与字段**：锁定状态下 `load_profiles()` 返回敏感字段为空并带 `_password_locked` / `_twofa_secret_locked` / `_proxy_server_locked` 标记；`TRANSIENT_PROFILE_KEYS` 必须包含所有计算字段和这些标记，否则会被写回 `profiles.json`。更新 `last_used` 等运行态字段用 `load_raw_profiles` + `save_raw_profiles`，不要走加解密路径。
 - **环境指纹**：`build_environment_script` 的种子由 `profile_id` 确定性派生（同 id 同指纹）；克隆会分配新 id 并重新随机 `environment`。注入脚本是幂等的（重复注入无副作用），不往 `window` 写任何全局标志（`Reflect.ownKeys(window)` 需保持干净）。
 - **CDP 覆盖**：UA/Client Hints 用 `Emulation.setUserAgentOverride`；时区用 `Emulation.setTimezoneOverride`（仅当 `timezone != "Auto"`）；语言用 `Emulation.setLocaleOverride`（`lang` 第一项把 `-` 换成 `_`）。`maintain_cdp_environment` 在浏览器进程存活期间对每个新 page/iframe 会话生效。
+- **Worker 上下文覆盖**：页面级 `addScriptToEvaluateOnNewDocument` 不会在 Worker 里执行，`WorkerNavigator` 会泄漏真实 `hardwareConcurrency` / `deviceMemory` / `language` / `languages` / `platform`。`maintain_cdp_environment` 对每个 page session 发 `Target.setAutoAttach`（`waitForDebuggerOnStart: True`、`filter: [{"type": "worker", "exclude": False}]`），在 `prepare_worker` 里注入 `build_worker_environment_script`（只 patch WorkerNavigator + toString 伪装）后 `Runtime.runIfWaitingForDebugger`。
+- **认证代理**：Chromium `--proxy-server` 不接受内联 `user:pass@`（会 `ERR_NO_SUPPORTED_PROXIES`）。`parse_proxy_auth()` 把凭据从 URL 拆出，`--proxy-server` 只传 host:port，凭据放 `env_cfg["proxy_auth"]`；`maintain_cdp_environment` 对 page session 发 `Fetch.enable(handleAuthRequests=True)`，在 `handle_event` 里处理 `Fetch.requestPaused`→`continueRequest` 与 `Fetch.authRequired`→`continueWithAuth`（必须带事件里的 `sessionId`）。
+- **原子写盘**：`profiles.json` / `settings.json` 经 `_write_json_atomic`（同目录 mkstemp + fsync + `os.replace`）；`vault.meta.json` 用同目录 `.tmp` + fsync + `os.replace`。不要再改回 `open(..., "w")` 直接覆盖。
 - **反检测注入（不要退回旧写法）**：注入脚本不再用 `Symbol.for('__mpbh_fn_guard_v2')` 挂在 `Function.prototype.toString` 上（`getOwnPropertySymbols` 可检出）；脚本本身幂等，重复注入无害。所有包装函数用 method shorthand（`getParameter() {}`）而非 `function()`，保证无自有 `prototype`、`toString` 返回 `[native code]`。`enumerateDevices` 返回对象用共享原型 + `WeakMap` 数据 + 原型 getter（`hasOwnProperty('deviceId') === false`）。CDP 侧**绝不发送 `Runtime.enable`**（经典自动化泄漏）；必须发 `Page.enable`，否则 `Page.addScriptToEvaluateOnNewDocument` 在导航时不生效；`Target.setAutoAttach` 用 `waitForDebuggerOnStart: True`，在 `prepare_target` 里先装覆盖再 `Runtime.runIfWaitingForDebugger`，随后补一次 `Runtime.evaluate` 覆盖已加载文档。启动参数带 `--disable-blink-features=AutomationControlled`。
 - **Canvas 加噪**：`getImageData` 原地微扰返回值；`toDataURL` / `toBlob` / `OffscreenCanvas.convertToBlob` 在离屏克隆上加噪，不污染原画布；超过 2048×2048 不加噪。
 - **启动参数**：内核优先级 配置级 `browser_executable` > 全局 `browser_executable` > 自动探测。`--proxy-server` 仅 `proxy_mode == "custom"` 且 `proxy_server` 非空时加。扩展目录来自配置级或全局 `extensions_dir`，每个目录需含 `manifest.json`（父目录会自动找一层子目录）。`extra_launch_args`（全局）与配置级 `extra_args`（每个 profile 独立，如 Clearcote 的 `--fingerprint=<seed> --fingerprint-tls-profile=chrome-151`）都只接受 `--` 开头的 token，带值的选项写 `--opt=value`。有临时 URL 覆盖时忽略 `extra_urls`。
@@ -98,6 +101,8 @@
 17. **仅按文件名前缀判断可执行文件不够**：改名叫 `chrome-fake.exe` 的任意二进制曾能过旧校验；现在同时校验二进制魔数（PE/ELF/Mach-O）与 Chromium 安装标志文件（`resources.pak` + `icudtl.dat`）。
 18. **FastAPI 默认开启的 `/docs`、`/redoc`、`/openapi.json` 不经过 `local_api_guard` 的 token 校验**：已在 `FastAPI(...)` 里全部关闭；以后新增任何“框架自带端点”都要确认它在中间件覆盖范围内。
 19. **保险库可选 = 默认明文**：未启用保险库时保存 `password`/`twofa_secret`/`proxy_server` 会明文写入 `profiles.json`。现在默认禁止，需显式勾选 `allow_plaintext_secrets` 才放行；关闭保险库加密时若仍有敏感字段也会被拦。
+20. **Worker 里的 `navigator` 是 `WorkerNavigator`，页面注入脚本管不到**：实测主线程 `hardwareConcurrency` 已是 4，Worker 里仍读到宿主机 32 / `zh-CN`。必须对 worker target 单独 `Target.setAutoAttach(filter worker)` 并在放行前 patch `WorkerNavigator.prototype`。另外 worker 的 `Target.attachToTarget` 走 browser 级会话会挂起，必须从 page session 用 `Target.setAutoAttach` + `TargetFilter` 拿 worker sessionId。
+21. **`Fetch.requestPaused` / `Fetch.authRequired` 的回调必须带事件的 `sessionId`**：`Fetch.enable` 是在 page session 上开的，`client.call("Fetch.continueRequest", ..., session_id=ev_sid)` 漏了 sessionId 会挂起导航（实测 timeout）；带上后认证代理返回 `PROXY_OK`。
 
 ## 验证
 
@@ -118,6 +123,8 @@
 - 文档与代码不一致时以代码为准并同步修正文档；用户可见能力、启动/部署变化同步 `README.md`（README 只保留定位、快速开始、主要入口与能力边界）。README 里的仓库地址必须是本仓 `HeWenbin-bobo/MultiProfile-Browser-Hub`，Releases 链接用完整 URL。
 - PR 正文用人和人说话的方式写清问题、原因、改法。
 - **发 Release**：版本号与 `APP_VERSION` / README 徽章一致（如 `v2.2.0`）；先 `git tag -a vX.Y.Z -m "..."` 再 `git push origin vX.Y.Z`；运行 `python build_github_releases.py` 生成 `../releases/` 三个 zip（需在仓外目录，不入库），用 GitHub API（`POST /repos/{owner}/{repo}/releases`，token 从 `git credential fill` 取，勿打印）创建 release 并上传 assets；注意 Windows zip 需要相邻的 `../runtime` 便携 Python 才含运行时，缺失时 zip 仅 ~0.15MB 属正常。
+- **Release 命名规则（参考上游 `mapleleafpzw/MultiProfile-Browser-Hub` 的 Releases）**：tag 用 `vX.Y.Z`；release `name` 用 `vX.Y.Z - <英文标题式要点列表>`，要点用 Title Case、逗号分隔、最后一项前用 ` & `（例如 `v2.1.0 - Proxy Pool 1-to-1 Import, Window Grid Tiling, Extensions, Live CDP Cookie I/O & Vault Password Change`）；补丁版以 `Fix ...` 开头（如 `v2.0.1 - Fix Large Profile List Scrolling & Stale UI Cache`）。正文结构：`## 🚀 MultiProfile Browser Hub vX.Y.Z` + 一句摘要 + `### ✨ What's New`（或 `### Bug Fixes`）要点 + `### 📦 Portable Downloads`（三个 zip 各一行）+ 末尾 **`### 📜 Release History / 版本历史`**（列出当前及之前每个版本一行：版本号 + 一句话做了什么；历史来自 `git log` 与已有 GitHub Releases，不能省）。
+- **发 Release 必须有 history**：每个 release 正文都要带「版本历史」段，写清楚每一次 release 做了什么（版本号、日期、核心变更）；新版本发布时把上一版补进历史段，保证读者只看最新 release 也能看到完整演进。
 
 ## 用户偏好
 
@@ -132,6 +139,6 @@
 - 无自动化测试、无 CI；验证靠「验证」一节的编译、语法检查和手工冒烟。
 - 本地 API 已有 Host/Origin 校验与 `X-MPBH-Token` / `Bearer` 鉴权（见「硬约束」），仅放行同源回环 UI；`/api/health` 与静态资源保持开放；`/docs`、`/redoc`、`/openapi.json` 已关闭。
 - 明文敏感字段默认禁止，需在设置页显式勾选 `allow_plaintext_secrets` 才允许在保险库未启用时保存。
-- `profiles.json` / `settings.json` 直接 `open(..., "w")` 覆盖写，没有原子写或备份。
+- `profiles.json` / `settings.json` / `vault.meta.json` 已改为原子写（tmp + fsync + os.replace）；没有自动多版本备份（仅有 `.tmp` 失败清理）。
 - `running_processes` 只在内存：后端重启后不追踪之前启动的浏览器窗口。
 - 外部内核：可把 `browser_executable` 指向自带 C++ 指纹/TLS persona 的 Chromium（如 Clearcote 开源构建，`--fingerprint-tls-profile=chrome-<major>` 通过每配置 `extra_args` 传入；实测其 `--version` 会挂起，已由 manifest 回退兼容）。本项目自身不编译内核、不内置 TLS MITM 代理。

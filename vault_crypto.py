@@ -114,7 +114,12 @@ class LocalVault:
             "verifier": base64.b64encode(verifier).decode("ascii"),
         }
         self.meta_file.parent.mkdir(parents=True, exist_ok=True)
-        self.meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        tmp_path = self.meta_file.with_name(self.meta_file.name + ".tmp")
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(meta, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self.meta_file)
         self._enc_key = enc_key
         self._mac_key = mac_key
 

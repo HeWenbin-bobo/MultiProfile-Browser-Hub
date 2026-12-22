@@ -28,6 +28,10 @@
 
 ## v2.2 / v2.1 / v2.0 核心升级
 
+- **🔬 v2.3.0 探索中（本分支）**：
+  - **认证代理修复**：`--proxy-server` 不再内联 `user:pass@`（Chromium 会 `ERR_NO_SUPPORTED_PROXIES`），凭据经 CDP `Fetch.authRequired` 应答，带账号密码的 HTTP/SOCKS5 代理可用。
+  - **Worker 上下文隔离**：通过 `Target.setAutoAttach` 的 worker filter 在 Worker 启动前 patch `WorkerNavigator`（`hardwareConcurrency` / `deviceMemory` / `language` / `languages` / `platform`），修复 Worker 泄漏真实宿主机参数。
+  - **原子写盘**：`profiles.json` / `settings.json` / `vault.meta.json` 改为临时文件 + fsync + `os.replace`，避免写一半损坏。
 - **✨ v2.2.0 安全与版本一致性升级**：
   - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` / `Authorization: Bearer` 鉴权（设置页可复制 token 给外部脚本）；关闭 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`；浏览器可执行文件启动前做二进制魔数 + Chromium 资源文件校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位；**保险库未启用时默认禁止明文保存密码/2FA/代理凭据**（需设置页显式勾选「允许明文保存敏感字段」）。
   - **UA / Client Hints 与内核版本一致**：自动读取内核真实版本并重写 UA 与 UA-CH（品牌列表/GREASE/平台版本按 Chromium 算法生成），避免 UA 声称版本与 TLS/内核版本不一致。
