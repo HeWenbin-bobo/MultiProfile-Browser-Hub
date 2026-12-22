@@ -80,15 +80,22 @@ def show_error_dialog(title: str, message: str):
 
 
 def load_settings() -> dict:
+    data = {}
     if SETTINGS_FILE.exists():
         try:
             with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
         except Exception:
             pass
-    return {}
+    # Share defaults with backend.DEFAULT_SETTINGS so new keys never drift.
+    try:
+        sys.path.insert(0, str(BASE_DIR))
+        from backend import DEFAULT_SETTINGS as _DEFAULTS
+        return {**_DEFAULTS, **data}
+    except Exception:
+        return data
 
 
 def get_python_exe() -> str:

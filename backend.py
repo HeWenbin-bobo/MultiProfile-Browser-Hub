@@ -600,6 +600,66 @@ class ProfileItem(BaseModel):
     notes: Optional[str] = ""
 
 
+class BatchGenerateRequest(BaseModel):
+    count: int = 5
+    group: Optional[str] = "批量生成"
+    category: Optional[str] = "web"
+    start_url: Optional[str] = "https://example.com"
+    os_type: Optional[str] = "Auto"
+
+
+@app.post("/api/profiles/batch-generate")
+async def batch_generate_profiles(req: BatchGenerateRequest):
+    """Generate N profiles with unique (os, screen, lang, timezone, ua) combos."""
+    err = _profiles_corrupt_error()
+    if err:
+        return err
+    if vault.status()["locked"]:
+        return _locked_error()
+    n = max(1, min(int(req.count or 1), 200))
+    combos = set()
+    async with profiles_lock:
+        profiles = load_profiles()
+        for p in profiles:
+            e = p.get("environment") or {}
+            combos.add((e.get("os"), e.get("screen"), e.get("lang"), e.get("timezone"), e.get("ua")))
+        created = []
+        attempts = 0
+        while len(created) < n and attempts < n * 50:
+            attempts += 1
+            env = generate_random_environment(req.os_type or "Auto")
+            key = (env.os, env.screen, env.lang, env.timezone, env.ua)
+            if key in combos:
+                # vary timezone/screen to avoid collision
+                env.screen = random.choice(["1920x1080", "1440x900", "1536x864", "1680x1050", "2560x1440"])
+                env.timezone = random.choice(TIMEZONE_PRESETS[1:])
+                key = (env.os, env.screen, env.lang, env.timezone, env.ua)
+                if key in combos:
+                    continue
+            combos.add(key)
+            new_id = generate_next_id(profiles)
+            rel_dir = _portable_rel_path(new_id)
+            (APP_DIR / rel_dir).mkdir(parents=True, exist_ok=True)
+            item = {
+                "id": new_id,
+                "name": f"Gen-{new_id}",
+                "group": req.group or "批量生成",
+                "category": req.category or "web",
+                "start_url": req.start_url or "https://example.com",
+                "username": "", "password": "", "twofa_secret": "",
+                "proxy_mode": "direct", "proxy_server": "",
+                "browser_executable": "", "extensions_dir": "", "extra_urls": "", "extra_args": "",
+                "environment": env.model_dump(),
+                "user_data_dir": rel_dir,
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "last_used": None, "notes": "批量生成",
+            }
+            profiles.append(item)
+            created.append(item)
+        save_profiles(profiles)
+    return {"success": True, "count": len(created), "profiles": created}
+
+
 class BatchImportRequest(BaseModel):
     raw_text: str
     group: Optional[str] = "批量导入"
@@ -669,9 +729,84 @@ class CookieImportRequest(BaseModel):
 
 # ----------------- Runtime Tracking -----------------
 running_processes: Dict[str, Dict[str, Any]] = {}
+RUNNING_FILE = DATA_DIR / "running.json"
+
+
+def _save_running_registry() -> None:
+    try:
+        data = {pid: {"pid": info.get("pid"), "port": info.get("port"), "profile_dir": info.get("profile_dir"),
+                      "start_time": info.get("start_time"), "browser_executable": info.get("browser_executable")}
+                for pid, info in running_processes.items() if info.get("pid")}
+        _write_json_atomic(RUNNING_FILE, data)
+    except Exception:
+        pass
+
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not h:
+                return False
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+        except Exception:
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _restore_running_registry() -> None:
+    """After a backend restart, re-adopt browser windows that are still alive."""
+    if not RUNNING_FILE.exists():
+        return
+    try:
+        data = json.loads(RUNNING_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return
+    except Exception:
+        return
+    for pid_str, info in data.items():
+        try:
+            pid = int(info.get("pid") or 0)
+            port = int(info.get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        if pid and port and _pid_alive(pid):
+            # CDP port must also answer; if not, the pid was reused by another process.
+            version = http_get_json_local(f"http://127.0.0.1:{port}/json/version", 0.8)
+            if not version:
+                continue
+            running_processes[pid_str] = {
+                "proc": None,
+                "pid": pid,
+                "port": port,
+                "profile_dir": info.get("profile_dir", ""),
+                "start_time": info.get("start_time", time.time()),
+                "browser_executable": info.get("browser_executable", ""),
+            }
 last_ui_heartbeat: float = time.time()
 profiles_lock = asyncio.Lock()
 _COOKIE_CACHE: Dict[str, Dict[str, Any]] = {}
+_SUMMARY_CACHE: Dict[str, Dict[str, Any]] = {}
+_SUMMARY_TTL = 15.0  # seconds; /api/profiles is polled every 3s by the UI
+
+
+def _profile_cookies_summary_cached(profile_id: str, profile_dir: Path) -> Dict[str, Any]:
+    now = time.time()
+    cached = _SUMMARY_CACHE.get(profile_id)
+    if cached and now - cached["at"] < _SUMMARY_TTL:
+        return cached["value"]
+    value = get_profile_cookies_summary(profile_dir)
+    _SUMMARY_CACHE[profile_id] = {"at": now, "value": value}
+    return value
 
 
 # ----------------- Helpers -----------------
@@ -981,6 +1116,33 @@ def save_profiles(profiles: List[dict]):
     _write_json_atomic(PROFILES_FILE, cleaned)
 
 
+_EXTRA_ARGS_BLOCKED_PREFIXES = (
+    "--user-data-dir",
+    "--remote-debugging-port",
+    "--remote-debugging-address",
+    "--remote-debugging-pipe",
+    "--proxy-server",
+    "--load-extension",
+    "--disable-extensions",
+    "--profile-directory",
+)
+
+
+def _validate_extra_args(raw: str) -> Optional[str]:
+    """Return an error message if extra_args tries to override core launch flags."""
+    try:
+        toks = shlex.split(raw or "", posix=(sys.platform != "win32"))
+    except Exception as e:
+        return f"附加启动参数解析失败: {e}"
+    for tok in toks:
+        if not tok.startswith("--"):
+            continue
+        key = tok.split("=", 1)[0].lower()
+        if key in _EXTRA_ARGS_BLOCKED_PREFIXES:
+            return f"附加启动参数不允许覆盖核心参数: {key}"
+    return None
+
+
 def _locked_error() -> dict:
     return {"success": False, "error": "本地保险库已锁定，请先在侧边栏输入主密码解锁后再执行此操作"}
 
@@ -1050,6 +1212,11 @@ def _refresh_process_states(profiles: List[dict]) -> int:
             if proc and proc.poll() is None:
                 p["is_running"] = True
                 p["pid"] = proc.pid
+                p["port"] = info.get("port")
+                active_count += 1
+            elif proc is None and _pid_alive(int(info.get("pid") or 0)):
+                p["is_running"] = True
+                p["pid"] = info.get("pid")
                 p["port"] = info.get("port")
                 active_count += 1
             else:
@@ -1201,6 +1368,58 @@ async def change_vault_password(req: VaultChangePasswordRequest):
 
 
 # ----------------- System & Browser Discovery -----------------
+@app.get("/api/extensions/scan")
+def scan_extensions(dir_path: str = Query("")):
+    """List unpacked Chromium extensions (manifest.json) under a directory."""
+    raw = (dir_path or "").strip()
+    if not raw:
+        raw = (load_settings().get("extensions_dir") or "").strip()
+    if not raw:
+        return {"success": False, "error": "未指定扩展目录"}
+    base = Path(raw)
+    if not base.is_absolute():
+        base = (APP_DIR / raw).resolve()
+    if not base.exists() or not base.is_dir():
+        return {"success": False, "error": f"目录不存在: {base}"}
+    found = []
+    candidates = [base] if (base / "manifest.json").exists() else sorted(p for p in base.iterdir() if p.is_dir())
+    for d in candidates:
+        mf = d / "manifest.json"
+        if not mf.exists():
+            continue
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+            found.append({
+                "path": str(d.resolve()),
+                "name": data.get("name", d.name),
+                "version": data.get("version", ""),
+                "manifest_version": data.get("manifest_version", 0),
+                "permissions": data.get("permissions", [])[:20],
+            })
+        except Exception as e:
+            found.append({"path": str(d.resolve()), "name": d.name, "error": str(e)})
+    return {"success": True, "extensions": found}
+
+
+@app.get("/api/proxies/health")
+def proxy_health(ids: str = Query("")):
+    """Quick proxy connectivity check for profiles with custom proxy (no auto-switch)."""
+    profiles = load_profiles()
+    id_set = {x.strip() for x in ids.split(",") if x.strip()} if ids else None
+    results = []
+    for p in profiles:
+        if id_set and str(p.get("id")) not in id_set:
+            continue
+        if (p.get("proxy_mode") or "direct") != "custom" or not (p.get("proxy_server") or "").strip():
+            continue
+        if p.get("_proxy_server_locked"):
+            results.append({"id": p.get("id"), "name": p.get("name"), "success": False, "error": "代理凭据已加密锁定"})
+            continue
+        res = test_proxy_connectivity(p.get("proxy_server"))
+        results.append({"id": p.get("id"), "name": p.get("name"), **res})
+    return {"success": True, "results": results}
+
+
 @app.get("/api/browsers/detected")
 def get_detected_browsers():
     return {
@@ -1276,7 +1495,7 @@ def list_profiles():
     for p in profiles:
         pid_str = str(p["id"])
         p_dir = get_profile_data_dir(pid_str, p.get("user_data_dir"))
-        summary = get_profile_cookies_summary(p_dir)
+        summary = _profile_cookies_summary_cached(pid_str, p_dir)
         p["cookies_count"] = summary["total"]
         p["has_data"] = summary["total"] > 0
         sec = p.get("twofa_secret", "")
@@ -1295,6 +1514,9 @@ async def add_profile(req: ProfileItem):
         str(getattr(req, f) or "").strip() for f in ("password", "twofa_secret", "proxy_server")
     ):
         return _plaintext_blocked_error()
+    err_args = _validate_extra_args(req.extra_args or "")
+    if err_args:
+        return {"success": False, "error": err_args}
     async with profiles_lock:
         profiles = load_profiles()
         new_id = generate_next_id(profiles)
@@ -1382,6 +1604,9 @@ async def update_profile(req: ProfileItem):
         str(getattr(req, f) or "").strip() for f in ("password", "twofa_secret", "proxy_server")
     ):
         return _plaintext_blocked_error()
+    err_args = _validate_extra_args(req.extra_args or "")
+    if err_args:
+        return {"success": False, "error": err_args}
 
     async with profiles_lock:
         profiles = load_profiles()
@@ -1528,6 +1753,7 @@ async def _delete_profiles_impl(ids: List[str], purge_data: bool = False):
         for pid_str in id_set:
             if pid_str in running_processes:
                 info = running_processes.pop(pid_str, None)
+                _save_running_registry()
                 proc = info.get("proc") if info else None
                 if proc:
                     try:
@@ -1690,6 +1916,89 @@ def export_profiles(req: ExportRequest):
         else:
             lines.append(p.get("name", ""))
     return {"success": True, "format": "text", "count": len(lines), "content": "\n".join(lines)}
+
+
+class EncryptedBackupRequest(BaseModel):
+    ids: Optional[List[str]] = None
+    password: str
+
+
+@app.post("/api/profiles/export-encrypted")
+def export_profiles_encrypted(req: EncryptedBackupRequest):
+    """Export selected profiles as an AES-less authenticated backup encrypted with a password."""
+    if len(req.password or "") < MIN_MASTER_PASSWORD_LEN:
+        return {"success": False, "error": f"备份密码至少 {MIN_MASTER_PASSWORD_LEN} 位"}
+    profiles = load_profiles()
+    if req.ids:
+        id_set = {str(x) for x in req.ids}
+        selected = [p for p in profiles if str(p.get("id")) in id_set]
+    else:
+        selected = profiles
+    from vault_crypto import _derive_keys, encrypt_value
+    salt = os.urandom(16)
+    enc_key, mac_key, _ = _derive_keys(req.password, salt)
+    import base64 as _b64
+    blob = encrypt_value(json.dumps(selected, ensure_ascii=False), enc_key, mac_key)
+    payload = {
+        "format": "mpbh-encrypted-backup-v1",
+        "salt": _b64.b64encode(salt).decode("ascii"),
+        "ciphertext": blob,
+    }
+    return {"success": True, "count": len(selected), "content": json.dumps(payload, ensure_ascii=False)}
+
+
+class EncryptedBackupImportRequest(BaseModel):
+    content: str
+    password: str
+    overwrite_existing: Optional[bool] = False
+
+
+@app.post("/api/profiles/import-encrypted")
+async def import_profiles_encrypted(req: EncryptedBackupImportRequest):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
+    if vault.status()["locked"]:
+        return _locked_error()
+    try:
+        payload = json.loads(req.content)
+        if payload.get("format") != "mpbh-encrypted-backup-v1":
+            return {"success": False, "error": "不是受支持的加密备份格式"}
+        import base64 as _b64
+        from vault_crypto import _derive_keys, decrypt_value
+        salt = _b64.b64decode(payload["salt"])
+        enc_key, mac_key, _ = _derive_keys(req.password, salt)
+        profiles = json.loads(decrypt_value(payload["ciphertext"], enc_key, mac_key))
+        if not isinstance(profiles, list):
+            return {"success": False, "error": "备份内容不是配置列表"}
+    except Exception:
+        return {"success": False, "error": "解密失败：密码错误或备份损坏"}
+    if not vault.is_enabled() and not _plaintext_secrets_allowed():
+        if any(isinstance(x, dict) and _has_secret_fields(x) for x in profiles):
+            return _plaintext_blocked_error()
+    async with profiles_lock:
+        current = load_profiles()
+        existing_by_id = {str(p["id"]): i for i, p in enumerate(current)}
+        added = updated = 0
+        for item in profiles:
+            if not isinstance(item, dict):
+                continue
+            item = _strip_transient_fields(dict(item))
+            pid = str(item.get("id") or "")
+            if pid and pid in existing_by_id and req.overwrite_existing:
+                current[existing_by_id[pid]] = item
+                updated += 1
+            else:
+                if not pid or pid in existing_by_id:
+                    pid = generate_next_id(current)
+                    item["id"] = pid
+                item["user_data_dir"] = _portable_rel_path(pid)
+                (APP_DIR / item["user_data_dir"]).mkdir(parents=True, exist_ok=True)
+                current.append(item)
+                existing_by_id[pid] = len(current) - 1
+                added += 1
+        save_profiles(current)
+    return {"success": True, "added": added, "updated": updated}
 
 
 @app.post("/api/profiles/import-json")
@@ -1864,6 +2173,9 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
     # only tokens starting with "--" are forwarded.
     profile_extra_args = (profile.get("extra_args") or "").strip()
     if profile_extra_args:
+        err_args = _validate_extra_args(profile_extra_args)
+        if err_args:
+            return {"success": False, "error": err_args}
         try:
             for tok in shlex.split(profile_extra_args, posix=(sys.platform != "win32")):
                 if tok.startswith("--"):
@@ -1892,6 +2204,7 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
             "start_time": time.time(),
             "browser_executable": chrome_exe,
         }
+        _save_running_registry()
 
         _spawn_cdp_env_task(port, pid_str, env_cfg, proc)
 
@@ -1922,17 +2235,32 @@ async def close_browser_profile(req: ActionRequest):
     info = running_processes.pop(pid_str, None)
     if not info:
         return {"success": True, "message": "窗口未运行"}
+    _save_running_registry()
 
     proc: subprocess.Popen = info.get("proc")
     port = info.get("port")
+    restored_pid = int(info.get("pid") or 0) if proc is None else 0
 
-    if port and proc and proc.poll() is None:
+    if port and (proc is None or proc.poll() is None):
         try:
             await close_browser_via_cdp(port, timeout=1.8)
             for _ in range(15):
-                if proc.poll() is not None:
+                if proc is not None:
+                    if proc.poll() is not None:
+                        break
+                elif not _pid_alive(restored_pid):
                     break
                 await asyncio.sleep(0.15)
+        except Exception:
+            pass
+    if proc is None and restored_pid and _pid_alive(restored_pid):
+        # We only have a PID for a window started before restart; terminate that PID.
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(restored_pid), "/T", "/F"],
+                               capture_output=True, timeout=5)
+            else:
+                os.kill(restored_pid, 15)
         except Exception:
             pass
 
@@ -2074,6 +2402,11 @@ def update_settings(settings: dict):
 # request (routes check _profiles_corrupt_error() before loading).
 try:
     load_raw_profiles()
+except Exception:
+    pass
+
+try:
+    _restore_running_registry()
 except Exception:
     pass
 
