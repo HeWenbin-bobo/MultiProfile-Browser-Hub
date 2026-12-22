@@ -1,0 +1,19 @@
+# Line-ending policy: repo stores LF for text; Windows-only batch stays CRLF;
+# binary assets untouched. Do NOT run `git add --renormalize .` on an existing
+# CRLF checkout (it rewrites every file into a giant diff).
+* text=auto
+*.py text eol=lf
+*.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf
+*.vbs binary
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.zip binary
+*.json text eol=lf
+*.md text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
