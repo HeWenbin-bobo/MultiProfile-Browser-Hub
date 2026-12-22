@@ -1,0 +1,159 @@
+# Cloudflare 反检测研究报告（2026-12-22）
+
+> 状态：研究分支 `research/cloudflare-antidetection`，**只做研究与文档，未改产品代码**。
+> 范围：核对用户提供的社区调研清单与 Thunderbit 文章、补充 `zhaotoday/fingerprint-browser` 资源库中的开源项目、梳理 Cloudflare 检测层，并用本项目 v2.3.0 与真实 Chrome 158 在本机做了实测。所有仓库星标/许可/最近提交均于 2026-12-22 通过 GitHub API 实时查询。
+
+## 1. 结论速览
+
+| 层 | 现状（本项目 v2.3.0） | 实测/依据 | 结论 |
+|---|---|---|---|
+| CDP 自动化泄漏（`Runtime.enable`、`Console.enable`、启动 flag、binding 全局） | 不发 `Runtime.enable`，无 `Console.enable`，不注入 binding；`--disable-blink-features=AutomationControlled` | 真实 Chrome 158 打开 `bot-detector.rebrowser.net`，**20 项检测无红**：16 项 rating -1（绿），4 项需主动调用才触发的占位 rating 0（`dummyFn`、`sourceUrlLeak`、`mainWorldExecution`、`exposeFunctionLeak`），含 `runtimeEnableLeak`、`nativeTampering`、`workerConsistency`、`documentInterception`、`popupBlocking`、`ipcFloodingProtection`、`storagePartitioning`、`cdpBindingGlobals` | 已达到 rebrowser-patches / Patchright 的核心目标 |
+| JS 注入的「可检测性」 | 用 `defineProperty` 覆写原型/实例，并用 `toString` 伪装 | 自测探针（见 §4）：`Navigator.prototype.platform` 等 getter 在 `Object.create(null)` 上**不再抛 `Illegal invocation`**、`matchMedia` 多了自有 `prototype`、`WebGL_debug_renderer_info` 扩展每次返回新对象且常量变成自有属性、`getVoices()` 每次返回新对象、`getParameter` 对错误 `this` 不抛错 | **可被定向检测**；rebrowser-bot-detector 的 `nativeTampering` 目前只查 `toString`/自有 `prototype`/`__proto__` 环/栈帧，所以没报，但更强检测能看到 |
+| 指纹一致性（WebGL / DPR / screen / UA-CH / 时区 / 语言） | WebGL 渲染器字符串默认拼成 `ANGLE (Google Inc. (NVIDIA))`；默认 DPR 1；UA 版本已对齐内核；时区/语言走 CDP | 真实 Chrome 158 原生：`UNMASKED_VENDOR_WEBGL = "Google Inc. (NVIDIA)"`、`UNMASKED_RENDERER_WEBGL = "ANGLE (NVIDIA, NVIDIA GeForce RTX 5090 D (0x00002B87) Direct3D11 vs_5_0 ps_5_0, D3D11)"`、`MAX_VERTEX_UNIFORM_VECTORS = 4095`；本项目伪装值：`vendor="Google Inc."`、`renderer="ANGLE (Google Inc. (NVIDIA))"`、`MAX_VERTEX_UNIFORM_VECTORS=4096` | 伪装值**不符合真实 ANGLE 格式**，且常量与真实 GPU 有偏差（实测） |
+| IP 声誉 / 行为 | 无 IP 代理时不处理；无鼠标/键盘行为模拟；无真人节奏 | 本机出口 IP `112.91.153.82`（广州联通，ipinfo.io）；同 IP 下真实 Chrome 158 与项目 profile 在 `nowsecure.nl` 都一次通过（`cf_clearance` 1092 字节）；在 `nopecha.com/demo/cloudflare` 两者都停在 Turnstile 页（Cloudflare 要求交互/评分，非项目独有） | **IP 与行为是 Cloudflare 综合评分的大头**，单靠 JS 层改不了 |
+| TLS / HTTP2 指纹 | 不改内核；标准 Chrome/Edge 与版本天然一致；可绑 Clearcote / fingerprint-chromium 等带 TLS persona 的内核 | 之前实测 Clearcote `--fingerprint-tls-profile=chrome-120` 可切 ClientHello；但 Clearcote 不采纳 CDP `userAgentMetadata`（见 AGENTS.md 踩坑 22） | 想伪装其它 Chrome 大版本/TLS persona，只能换内核或用 MITM 代理 |
+| 外部内核（Chromium 系） | 已支持每配置 `browser_executable` + `extra_args`；预设按钮填 Clearcote / fingerprint-chromium 参数 | fingerprint-chromium（adryfish，⭐3408，BSD-3-Clause）参数比预设更全：`--fingerprint-brand=Chrome`、`--fingerprint-brand-version`、`--fingerprint-platform-version`、`--timezone`、`--accept-lang`、`--fingerprint-hardware-concurrency`、`--disable-spoofing=...`；其内核自带 `Runtime.enable` 防检测与 Webdriver 关闭 | 比 Clearcote 更贴合本项目：同为 Chromium、参数更全、可补 UA-CH 品牌与语言/时区/核心数 |
+| 换内核 / 现成求解器 | 不适用（本项目是 Chromium 多配置工作台） | Camoucat（原 Camoufox，⭐15007，MPL-2.0，Firefox C++ 补丁）、CloakBrowser（⭐36295，MIT 包装 + 需 license key 的二进制）、BotBrowser（⭐2694，MIT，profile 驱动）等 | 换 Firefox 内核会破坏现有架构；求解器（FlareSolverr / CloudflareBypassForScraping / cfsolve 等）属外部服务，且多数目标 ToS 不允许 |
+
+**一句话**：CDP 泄漏这一层本项目已做对（真实 Chrome 158 实测 19/19 绿）；要继续提升过 Cloudflare 的概率，按性价比排序是：① 修掉 JS 注入的可检测痕迹（§4）；② 修 WebGL/UA-CH 等指纹一致性（§3）；③ 用带引擎级指纹/参数更全的 Chromium 内核（fingerprint-chromium）；④ 干净住宅 IP + 真人化行为节奏（非代码层）；⑤ 换 Firefox 内核或外部求解器属于另一套方案，不建议在本项目内做。
+
+## 2. 社区清单核对（2026-12-22 GitHub API 实时）
+
+用户粘贴的清单中星标/许可/活跃度基本属实，但有几处需要更正/补充：
+
+| 项目 | 清单说法 | 实测（2026-12-22） | 备注 |
+|---|---|---|---|
+| Camoucat（原 Camoufox） | ⭐15006，MPL-2.0，今天更新 | `daijro/camoucat` ⭐15007，MPL-2.0，pushed 2026-12-22，C 语言为主 | 仓库已从 `camoufox` 重命名为 `camoucat`；README 明确「stock Firefox 不会做的 noise 本身就是指纹」，按声明设备生成原生值，Playwright 驱动 |
+| Patchright | ⭐1628，Apache-2.0，12-17 | 主仓 `Kaliiiiiiiiii-Vinyzu/patchright` ⭐**5502**，Apache-2.0，pushed 2026-12-18（release v1.66.1）；Python 包 `patchright-python` ⭐1628 | 清单的 1628 是 Python 包，主驱动仓 5502 |
+| invisible_playwright | ⭐2675 | `oss-invisible/playwright` ⭐2675，许可 NOASSERTION（非标准），pushed 2026-12-22 | 反检测 Firefox + 真人化轨迹 |
+| rebrowser-patches | ⭐1512，MIT | `rebrowser/rebrowser-patches` ⭐1512，MIT，pushed 2026-11-02 | 覆盖 `Runtime.enable` 泄漏、栈帧库名、`navigator.webdriver`、启动 flag |
+| nodriver | ⭐5185，AGPL-3.0 | 一致（pushed 2026-10-26） | — |
+| SeleniumBase | ⭐13346，MIT | 一致（pushed 2026-12-19） | — |
+| Botasaurus | ⭐5910，MIT | 一致（pushed 2026-12-21） | — |
+| undetected-chromedriver | ⭐12936，2025-07 停更 | 一致（pushed 2025-07-05） | — |
+| FlareSolverr | ⭐16543，v3.5.2 09-12 | ⭐16543，MIT，pushed 2026-10-24，最新 release v3.5.2（2026-09-12） | 内部是 Selenium + undetected-chromedriver |
+| CloudflareBypassForScraping | ⭐2685，v3.0 | ⭐2685，MIT，pushed 2026-12-21 | README 确认 v3.0：无头 Brave 池 + DrissionPage + `/fetch` + 每请求代理 |
+| cfsolve | ⭐1129，Rust，无浏览器 | ⭐1130，MIT，pushed 2026-12-15 | **GitHub 描述自己写明「currently broken, Cloudflare released major update」**，清单未提 |
+| Theyka/Turnstile-Solver | ⭐1005 | ⭐1005，许可 CC BY-NC 4.0（NOASSERTION，**非商用**），pushed 2026-10-28 | 基于 Patchright 多线程 |
+| CF-Clearance-Scraper | ⭐519 | ⭐519，MIT，pushed 2026-12-15 | 取 `cf_clearance`，要求 UA 与 IP 一致 |
+| xKiian/cloudflare-jsd | ⭐393 | ⭐393，MIT，pushed 2026-05-10 | Go 实现 |
+| proofofbots/cloudflare-challenge-solver | ⭐152 | ⭐152，无 license，pushed 2026-12-18 | V8 sandbox 求解 |
+| curl_cffi | ⭐7042，MIT | `lexiforest/curl_cffi` ⭐7042，MIT，pushed 2026-12-16 | 仅 TLS/HTTP2 模拟，不执行 JS |
+
+**Thunderbit 文章**（《如何在抓取时绕过 Cloudflare（2026 年仍然有效的方法）》，页面标注最后更新 2026-08-20，作者 Fawad Khan）的要点与核对：
+
+- Cloudflare 是分层评分：IP 信誉、HTTP 头、TLS 指纹（JA3/JA4）、HTTP/2 指纹、JS 执行、浏览器指纹、行为；防护等级 Free / Pro / Business / Enterprise 难度递增；还提到 AI Labyrinth 诱饵页面。
+- 优先级建议：内部 API → 真实浏览器会话 → `curl_cffi`（被动指纹）→ 隐身浏览器自动化 → FlareSolverr → 付费 API。
+- 可靠性表（方向性估计，非实验室基准）：curl_cffi 70–85%、stealth 插件 70–90%、FlareSolverr 60–80%、付费 API 85–95%。
+- 明确「如果已升级到主动挑战，纯 HTTP 客户端（含 curl_cffi）过不去」「没有永久方案」「IP 与指纹要讲同一个故事（UA、TLS、时区、语言、IP 地理位置一致）」。
+- 注意：文章是 Thunderbit 的营销内容（推广其浏览器扩展与 API），数据为社区估计，仅作参考框架，不作为实测依据。
+
+**`zhaotoday/fingerprint-browser`（⭐844，pushed 2026-12-21）补充的资源**（README 统计于 2026-12-21，星标已复核）：
+
+- 开源 Chromium 指纹内核：`adryfish/fingerprint-chromium` ⭐3408 BSD-3-Clause（基于 Ungoogled Chromium，参数最全）；`CloakHQ/CloakBrowser` ⭐36295 MIT（108 个 C++ 补丁，但二进制需 license key）；`botswin/BotBrowser` ⭐2694 MIT（profile 驱动）；`Virtual-Browser/VirtualBrowser` ⭐3352 BSD-3-Clause；`black-ant/Ant-Browser` ⭐2380；`kameleo-io/kameleo` ⭐231（C#，引擎级）。
+- 自动化/拟人化：`autoscrape-labs/pydoll` ⭐7185 MIT（无 WebDriver 的 Chromium 自动化）；`Xetera/ghost-cursor` ⭐1650 MIT（贝塞尔曲线鼠标 + 打字错字模拟）；`zhaotoday` 文档还收录了 `phantomwright`（隐身 Playwright + 拟人化 + Cloudflare 求解，npm 包；其 GitHub 仓库 `gim-home/phantomwright-ts` 本次 API 返回 404，未能核实）。
+- 指纹生成/数据集：`apify/fingerprint-suite` ⭐2710 Apache-2.0、`daijro/browserforge` ⭐1366 Apache-2.0、`Vinyzu/chrome-fingerprints` ⭐305 GPL-3.0（1 万条 Windows Chrome 指纹，2024-12 后未更新）。
+- 检测站点：rebrowser-bot-detector、CreepJS、BrowserScan、Whoer、IPPure、IPOK、Scamalytics、ipinfo 等。
+- 该仓库本身是**资源汇总**（无 license），不是工具；其中的商业指纹浏览器价格表与本项目无关，未采用。
+
+## 3. Cloudflare 检测层与本项目对照
+
+### 3.1 被动层（请求到达前）
+
+- **IP 信誉**：住宅/移动 IP 信任度高于机房/代理。本机出口 `112.91.153.82`（广州联通，ipinfo.io），同 IP 下真实 Chrome 158 与项目 profile 在 `nowsecure.nl` 都能一次拿到 `cf_clearance`。
+- **TLS / HTTP2**：本项目不改内核；标准 Chrome 的 ClientHello 与 UA 版本天然一致（`detect_browser_version` 把 UA 重写为真实内核版本）。要伪装其它大版本只能换带 TLS persona 的内核（Clearcote `--fingerprint-tls-profile=chrome-<major>` 实测有效）或用 MITM 代理（本仓不内置 CA）。
+- **请求头一致性**：UA-CH 品牌列表/平台/平台版本由 `chromium_brand_list` 与 `build_ua_override_params` 生成，标准 Chrome 完整采纳；Clearcote 只采纳 `userAgent` 字符串、忽略 `userAgentMetadata`（AGENTS.md 踩坑 22）。**推荐改用 fingerprint-chromium**：它原生支持 `--fingerprint-brand=Chrome`、`--fingerprint-brand-version`、`--fingerprint-platform-version`，可直接给出真实 Chrome 品牌 UA-CH。
+
+### 3.2 主动层（JS 挑战 / Turnstile / JS Detections）
+
+- Cloudflare JavaScript Detections（官方文档，2026-09-29 更新）：在 HTML 响应注入 `/cdn-cgi/challenge-platform/...` 轻量脚本，结果写入 `cf_clearance` 的 `cf.bot_management.js_detection.passed`；执行失败本身不拦截，由站点 WAF 规则决定。
+- Turnstile 会采集鼠标/键盘行为、环境、TLS；Managed Challenge 页面是 `Just a moment...` + `_cf_chl_opt` + `challenges.cloudflare.com/turnstile/v0/.../api.js`。
+- 实测（2026-12-22，本机）：
+  - `nowsecure.nl`：真实 Chrome 158 与项目 profile（Windows / en-US / Asia/Tokyo / 1920x1080 / 8 核 / 8GB）都直接返回 `NOWSECURE BY NODRIVER` 并下发 `.nowsecure.nl cf_clearance`（1092 字节）。说明项目当前配置在被动/轻挑战站点可用。
+  - `nopecha.com/demo/cloudflare`：真实 Chrome 158（带 `--remote-debugging-port`、无自动化 flag）与项目 profile 都停在 `Just a moment...` / Turnstile 页面，未拿到 `cf_clearance`；另一次用与 IP 一致的中文环境（zh-CN / Asia/Shanghai）测试也停在验证页。该演示站要求交互式 Turnstile 或更高评分，**不能归因于项目指纹**；同时说明在强挑战站点上「只做 JS 注入」不够。
+  - 无头模式：真实 Chrome `--headless=new` 打开同页被直接挑战（`HeadlessChrome` UA 等），本项目启动参数是**有界面**模式（未加 `--headless`），符合 Thunderbit 建议。
+
+### 3.3 行为层
+
+- 本项目是「工作台」，用户手动操作窗口；没有自动化输入模拟。若将来给窗口加自动操作/脚本能力，需要拟人化轨迹（参考 `ghost-cursor` 的贝塞尔曲线 + 变速 + 过冲，或 `pydoll`/Patchright 的输入），且不要把操作间隔压到毫秒级。
+
+## 4. 实测：CDP 泄漏 vs JS 注入可检测性
+
+### 4.1 rebrowser-bot-detector（真实 Chrome 158 + 项目 CDP 注入）
+
+用项目隔离后端启动 profile（`chrome.exe` 158.0.8127.108，`--disable-blink-features=AutomationControlled`，CDP 注入脚本），打开 `https://bot-detector.rebrowser.net/` 读取 `window.detections`：
+
+- 全部 20 项检测无红（rating ≤ 0）：16 项绿（rating -1）：`runtimeEnableLeak`、`navigatorWebdriver`、`viewport`、`pwInitScripts`、`platformMismatch`、`mobileEmulation`、`documentInterception`、`popupBlocking`、`ipcFloodingProtection`、`cdpBindingGlobals`、`bypassCsp`、`headless`、`workerConsistency`、`nativeTampering`、`useragent`、`storagePartitioning`。
+- 4 项 rating 0 是「需要主动调用才触发」的占位（`dummyFn`、`sourceUrlLeak`、`mainWorldExecution`、`exposeFunctionLeak`），未触发不算红。
+- 结论：**CDP 协议层没有已知泄漏**，与 rebrowser-patches / Patchright 的公开清单对齐（它们主要修 `Runtime.enable`、`Console.enable`、`--enable-automation`、`--disable-popup-blocking`、`--disable-ipc-flooding-protection`、`--disable-component-update`、`--disable-default-apps`、`--disable-extensions`、`ThirdPartyStoragePartitioning`、栈帧库名、`Runtime.addBinding` 全局等；本项目本来就不发这些 flag / 命令）。
+
+### 4.2 自写探针：当前注入脚本留下的可检测痕迹
+
+在真实 Chrome 158 上只加载 `build_environment_script("1", fp)` 后对比 patch 前后（`cdp_helper.py` 行号对应 v2.3.0）：
+
+| 探针 | 原生 Chrome | 当前注入后 | 位置 | 风险 |
+|---|---|---|---|---|
+| `Object.getOwnPropertyDescriptor(Navigator.prototype,'platform').get.call(Object.create(null))` | 抛 `TypeError: Illegal invocation` | 返回 `"Win32"` | `cdp_helper.py:381-390` `defGetter` / `maskFn` | 高：原生 getter 有 `this` 品牌检查，伪造 getter 没有 |
+| `Screen.prototype.width` getter 在 `{}` 上调用 | 抛 `Illegal invocation` | 返回 `1920` | 同上 | 高 |
+| `Object.prototype.hasOwnProperty.call(window.matchMedia, 'prototype')` | `false`（原生方法无自有 `prototype`） | `true`（包装函数是 `function matchMedia(){}`） | `cdp_helper.py:475` | 中：违反「method shorthand 无自有 prototype」原则 |
+| `window.matchMedia.call({}, '(device-width: 1920px)').matches` | 抛 `Illegal invocation`（或原生语义） | 返回 `true` | `cdp_helper.py:475-484` | 中 |
+| `matchMedia()` 返回对象的原型 | `MediaQueryList.prototype` | 普通 `Object` 字面量 | `cdp_helper.py:466-473` `fakeMQL` | 中 |
+| `gl.getExtension('WEBGL_debug_renderer_info') === gl.getExtension('WEBGL_debug_renderer_info')` | `true` | `false`（每次 `Object.create` 新对象） | `cdp_helper.py:520-535` | 中：原生返回同一个对象 |
+| 扩展对象自有属性 | `[]`（常量在原型上） | `['UNMASKED_VENDOR_WEBGL','UNMASKED_RENDERER_WEBGL']` 且 `configurable:false` | 同上 | 中：与原生形状不同 |
+| `WebGLRenderingContext.prototype.getParameter.call({}, 37445)` | 抛 `Illegal invocation` | 返回 `"Google Inc."` | `cdp_helper.py:489-517` | 高 |
+| `speechSynthesis.getVoices()` 多次调用 | 同一批对象（`v1[0] === v2[0]` 为 true） | 每次新建对象，`v1[0] !== v2[0]` | `cdp_helper.py:714-727` | 低-中 |
+| `window.devicePixelRatio` 描述符 | 原生在 `Window.prototype` 上，实例无自有属性 | `window` 自有 getter（`enumerable:true, configurable:true`） | `cdp_helper.py:422` | 低-中 |
+| `navigator.hardwareConcurrency` / `deviceMemory` / `language` 等 | 原生 getter | `defineProperty` 覆写原型 getter | `cdp_helper.py:407-411` | 中（`nativeTampering` 目前只看 toString/prototype，未查 `Illegal invocation`） |
+
+> 说明：rebrowser-bot-detector 的 `nativeTampering` 检查只验证 `toString` 形态、自有 `prototype`、`__proto__` 环、错误栈帧；上面这些「原生 getter 的 `this` 品牌检查」「扩展对象身份」不在它的检查范围，所以 4.1 仍全绿。更强的站点可以自行加探针，风险真实存在。rebrowser README 也提醒：「the less you manipulate browser internals via JS injections, the better」。
+
+### 4.3 指纹值一致性（实测值）
+
+| 项 | 真实 Chrome 158（本机） | 项目当前伪装 | 问题 |
+|---|---|---|---|
+| `UNMASKED_VENDOR_WEBGL` | `Google Inc. (NVIDIA)` | `Google Inc.` | 项目把括号拆成 vendor，真实 vendor 含括号厂商名 |
+| `UNMASKED_RENDERER_WEBGL` | `ANGLE (NVIDIA, NVIDIA GeForce RTX 5090 D (0x00002B87) Direct3D11 vs_5_0 ps_5_0, D3D11)` | `ANGLE (Google Inc. (NVIDIA))` | 不符合真实 ANGLE 渲染器格式；无具体 GPU 型号/DeviceId |
+| `MAX_VERTEX_UNIFORM_VECTORS` | `4095` | `4096` | 常量与真实 GPU 不一致 |
+| `MAX_TEXTURE_SIZE` / `MAX_VIEWPORT_DIMS` | 16384 / [32767,32767] | 16384 / [32767,32767]（seed 偶数） | 一致 |
+| `devicePixelRatio` | 宿主（本机 1） | 默认 1 | 可接受 |
+| UA-CH 品牌 | 含 `Google Chrome` | 标准 Chrome 含；Clearcote 不含 | 见 AGENTS.md 踩坑 22 |
+| 时区/语言 | 宿主 | 可配置（Asia/Tokyo / en-US） | 与 IP 地理（广州）不一致时会被综合评分注意（Thunderbit 强调一致性） |
+
+## 5. 建议路线（按性价比排序，供 v2.4 决策）
+
+1. **修 JS 注入的可检测痕迹（应用层，改动小）**：
+   - `defGetter` 改为原生 getter 语义：用 Proxy 包住或保持原生 getter、在 `toString` 里伪装；至少让「错误 `this` 调用」仍抛 `TypeError: Illegal invocation`（在 getter 内部判断 `this` 是否为目标原型实例）。`maskFn` 的 `patchedToString` 保留。
+   - `matchMedia` 改为 method shorthand 包装（无自有 `prototype`），并在错误 `this` 上抛错；返回对象改用 `Object.create(MediaQueryList.prototype)` + 原型 getter，或仅在查询命中时返回原生 `MediaQueryList` 的副本。
+   - `getExtension('WEBGL_debug_renderer_info')` 缓存同一对象（WeakMap/闭包），常量放原型；`getParameter` 校验 `this`。
+   - `getVoices()` 缓存结果数组与对象，保持跨调用同一身份；`devicePixelRatio` 改到 `Window.prototype` 或保留实例自有但更接近原生描述符。
+   - 验收：上述探针在 patch 后与原生行为一致；rebrowser-bot-detector 仍全绿。
+2. **修 WebGL/UA-CH 指纹值（应用层）**：
+   - `webgl_vendor` 语义改为完整 `vendor` + `renderer` 两段（或内置几组真实 Chrome 158 ANGLE 渲染器模板：Intel UHD / NVIDIA RTX / AMD Radeon / Apple M2），`renderer` 用 `ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)` 格式；`MAX_VERTEX_UNIFORM_VECTORS` 改 4095 等真实常量（按 GPU 模板）。
+   - 时区/语言与代理出口地理匹配：在 UI 提示「时区/语言应与代理 IP 国家一致」，或用 ipinfo 自动建议（不自动改，避免误判）。
+3. **换/推荐 fingerprint-chromium 内核（不改代码，只改预设与文档）**：
+   - `adryfish/fingerprint-chromium` 是 Chromium 系、有 Windows/macOS/Linux 构建、BSD-3-Clause、参数覆盖 UA-CH 品牌（`--fingerprint-brand=Chrome`）、品牌版本、平台版本、硬件并发、时区（`--timezone`）、语言（`--lang` / `--accept-lang`）、Canvas/WebGL/字体/音频/ClientRects 等；且内核层面处理了 `Runtime.enable` 检测与 `navigator.webdriver`。
+   - 把「填入 fingerprint-chromium 预设」从当前单参数 `--fingerprint=<id>` 扩展为完整推荐参数，并在 README/AGENTS 中说明：下载 fingerprint-chromium 的 Windows zip、在配置里绑定 `chrome.exe`、选择预设即可；其 `--version` 行为与版本检测需实测（类似 Clearcote 的 manifest 回退）。
+   - 注意：本项目自己的 CDP 注入仍会生效（UA/时区/语言/Canvas/WebGL 覆盖），绑定外部内核时可能与其内核级伪装叠加；建议绑定这类内核时提供「仅 CDP 时区/语言，不注入 JS 指纹脚本」或文档说明二选一（**待设计**）。
+4. **IP 与行为（非代码或半自动）**：
+   - 住宅/移动 IP；会话期间不换 IP；通过挑战后复用 `cf_clearance` 与 `user-data-dir`；避免 200ms 级操作间隔；低频访问。
+   - 本项目可做：代理健康检查里显示出口 IP 的 ASN/国家（当前 `GET /api/proxies/health` 已有出口 IP/延迟，可加地理提示）；不自动换线（已有原则）。
+5. **不推荐在本项目内做**：
+   - 换 Firefox 内核（Camoucat / invisible_playwright）会破坏现有 Chromium 多配置架构与 CDP 逻辑。
+   - 集成 FlareSolverr / CloudflareBypassForScraping / cfsolve / Turnstile-Solver 等求解器：属于外部服务/另一类工具，且多数目标站点 ToS 不允许；cfsolve 目前已自述 broken；Theyka/Turnstile-Solver 是 CC BY-NC（非商用）。
+   - 继续加 JS 层 noise（作者共识与 rebrowser 都指出：stock 浏览器不会做的 noise 本身是指纹）。
+
+## 6. 来源
+
+- 用户提供清单（2026-12-22 核对）：Camoucat/Camoufox、invisible_playwright、Patchright、rebrowser-patches、nodriver、SeleniumBase、Botasaurus、undetected-chromedriver、FlareSolverr、CloudflareBypassForScraping、cfsolve、Theyka/Turnstile-Solver、CF-Clearance-Scraper、xKiian/cloudflare-jsd、proofofbots/cloudflare-challenge-solver、curl_cffi。
+- Thunderbit：《如何在抓取时绕过 Cloudflare（2026 年仍然有效的方法）》，2026-08-20，Fawad Khan — https://thunderbit.com/zh-Hans/blog/how-to-bypass-cloudflare-scraping
+- Cloudflare 官方文档：JavaScript Detections — https://developers.cloudflare.com/cloudflare-challenges/challenge-types/javascript-detections/
+- rebrowser-patches README（含各补丁说明与限制）与 rebrowser-bot-detector `index.js`（检测项实现）。
+- Patchright README 与 `driver_patches/chromiumSwitchesPatch.ts`、`patchright.patch`。
+- Camoucat（daijro/camoucat）README「Fingerprint spoofing」表。
+- CloakBrowser（CloakHQ/CloakBrowser）README。
+- fingerprint-chromium（adryfish/fingerprint-chromium）README 参数表。
+- BotBrowser（botswin/BotBrowser）README。
+- zhaotoday/fingerprint-browser README（资源汇总，2026-12-21 统计）。
+- 本机实测记录：真实 Chrome 158.0.8127.108（Windows 11），隔离后端临时目录，项目 v2.3.0；测试页面 `bot-detector.rebrowser.net`、`nowsecure.nl`、`nopecha.com/demo/cloudflare`；出口 IP `112.91.153.82`（广州联通，ipinfo.io）。
+
+> 合规提示：本报告仅用于授权测试、隐私保护学习与自家站点的反检测评估；对第三方站点使用自动化/绕过手段可能违反其 ToS，风险自负。

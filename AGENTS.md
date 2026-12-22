@@ -22,6 +22,7 @@
 | `build_github_releases.py` | 生成 `../releases/` 下三平台便携 zip | `CORE_FILES` 必须列出所有顶层 `.py` |
 | `data/` | 运行态：`profiles.json`、`settings.json`、`vault.meta.json`、`running.json`（已启动窗口的 pid/port 注册表）、`profiles/profile_<id>/`、`logs/`、`app_ui_profile/` | 已被 `.gitignore` 忽略，绝不入库；测试/冒烟后清理生成物（`__pycache__/`、空的 `data/`） |
 | `docs/screenshots/` | README 引用的界面截图 | 截图更新后同步 README |
+| `docs/research/` | 专项研究报告（如 `cloudflare-antidetection-2026-12.md`） | 只记录结论与来源，不含凭据；改动产品代码前先读相关报告 |
 | 启动脚本 | `start_*.{bat,sh,vbs}`、`Mac_Install_and_Start.command`、`install_windows.bat` | VBS 是 UTF-16LE；`.bat` 用 `chcp 65001`；`.sh` / `.command` 必须 LF |
 | 图标 | 根目录 `logo.ico`（Windows 快捷方式图标，`install_windows.bat` / `build_github_releases.py` 引用）；`static/app_icon.png`（页面 favicon / 侧边栏 logo / macOS `.app` 图标） | 不要新增重复副本（曾有过未引用的 `static/logo.ico`，已删除） |
 
@@ -144,7 +145,7 @@
 
 ## 升级方向（v2.3.0 已交付；v2.3+ 继续探索）
 
-基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。**本表所有项已实现并随 v2.3.0 发布**；每条保留现状证据、改法与验收判据，供后续回归或二次迭代参考。
+基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。**本表所有项已实现并随 v2.3.0 发布**；每条保留现状证据、改法与验收判据，供后续回归或二次迭代参考。Cloudflare 专项研究（2026-12-22，未改代码）见 `docs/research/cloudflare-antidetection-2026-12.md`，其 v2.4 候选（JS 注入可检测痕迹、WebGL/UA-CH 值一致性、fingerprint-chromium 预设扩展）见该文档 §4–§5。
 
 ### 总览
 
@@ -210,3 +211,4 @@
 - `profiles.json` / `settings.json` / `vault.meta.json` / `running.json` 已改为原子写（tmp + fsync + os.replace）；没有自动多版本备份（仅有 `.tmp` 失败清理与损坏 `profiles.json` 的 `.corrupt-<ts>` 备份）。
 - `running_processes` 重启后可由 `data/running.json` 恢复（PID + CDP 双校验）；若窗口已退出则清理注册表条目。
 - 外部内核：可把 `browser_executable` 指向自带 C++ 指纹/TLS persona 的 Chromium（如 Clearcote 开源构建，`--fingerprint-tls-profile=chrome-<major>` 通过每配置 `extra_args` 传入；实测其 `--version` 会挂起，已由 manifest 回退兼容）。**Clearcote 实测限制**：它不采纳 CDP `Emulation.setUserAgentOverride` 的 `userAgentMetadata`（品牌列表/平台/平台版本保持原生，品牌只有 `Chromium` + GREASE、没有 `Google Chrome`）；`--fingerprint` 生效（cores/screen/dpr 固定为 4 / 1920x1080 / 1，Canvas 加种子噪声），`--fingerprint-timezone` / `--fingerprint-locale` 不生效（时区/语言靠本项目的 CDP override + `--lang` 兜底）。本项目自身不编译内核、不内置 TLS MITM 代理。
+- **Cloudflare 反检测研究**（2026-12-22，分支 `research/cloudflare-antidetection`，见 `docs/research/cloudflare-antidetection-2026-12.md`）：真实 Chrome 158 + 本项目 CDP 注入在 `bot-detector.rebrowser.net` 20 项检测无红（16 绿 + 4 项需主动调用的占位，`Runtime.enable`/`nativeTampering`/`workerConsistency` 等全绿）；但自写探针发现 JS 注入仍有可检测痕迹（getter 在错误 `this` 上不抛 `Illegal invocation`、`matchMedia` 有自有 `prototype`、`WEBGL_debug_renderer_info` 扩展每次新对象、`getVoices()` 每次新对象），且默认 WebGL 伪装值 `ANGLE (Google Inc. (NVIDIA))` 不符合真实 ANGLE 格式、`MAX_VERTEX_UNIFORM_VECTORS=4096` 与真实 4095 不一致。本机同 IP 下 `nowsecure.nl` 通过、`nopecha.com/demo/cloudflare` 的交互式 Turnstile 真实 Chrome 与项目均未自动通过。外部内核建议优先 `adryfish/fingerprint-chromium`（参数更全：`--fingerprint-brand` / `--fingerprint-platform-version` / `--timezone` 等）而非 Clearcote。上述改进列为 v2.4 候选，本分支只记录未改产品代码。
