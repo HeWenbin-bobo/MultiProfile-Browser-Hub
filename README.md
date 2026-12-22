@@ -129,8 +129,8 @@
 直接前往 **[Releases](https://github.com/HeWenbin-bobo/MultiProfile-Browser-Hub/releases)** 页面下载对应系统压缩包并完整解压：
 
 - **Windows (Win 10 / Win 11)**：
-  1. 下载 `MultiProfile-Browser-Hub-Windows-Portable.zip`（**内置精简便携 Python 3.12 与全部依赖，无需安装 Python**）。
-  2. 解压后双击 **`install_windows.bat`**（自动校验环境并创建桌面快捷方式，兼容 OneDrive 桌面）。
+  1. 下载 `MultiProfile-Browser-Hub-Windows-Portable.zip`。说明：官方 release 若内置了便携 Python 运行时可直接使用；若包内无 `runtime/` 目录（仅 ~0.15 MB 的源码包），需本机已装 Python 3.10+ 并运行 `pip install -r requirements.txt`。
+  2. 解压后双击 **`install_windows.bat`**（自动校验环境并创建桌面快捷方式，兼容 OneDrive 桌面；缺依赖时自动 pip 安装）。
   3. 日常使用直接双击桌面快捷方式或 **`start_windows.bat`**。
 - **macOS (Apple Silicon M1/M2/M3/M4 & Intel)**：
   1. 下载 `MultiProfile-Browser-Hub-macOS-Portable.zip`（已内置 Unix `0755` 执行权限）。

@@ -390,6 +390,28 @@
               </label>
             </div>
           </div>
+          <div class="form-grid-2">
+            <div class="panel-card panel-pad">
+              <h3 style="margin:0; font-size:14.5px;">批量生成不重复配置</h3>
+              <p style="margin:0; font-size:12px; color:var(--text-secondary);">按 OS / 分辨率 / 语言 / 时区 / UA 组合生成 N 个互不重复的配置（组内自动去重）。</p>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <input v-model.number="genCount" type="number" min="1" max="200" class="input-ctrl mono" style="width:90px;">
+                <button class="btn btn-primary" @click="runBatchGenerate" :disabled="isGenerating">{{ isGenerating ? '生成中...' : '生成配置' }}</button>
+              </div>
+            </div>
+            <div class="panel-card panel-pad">
+              <h3 style="margin:0; font-size:14.5px;">加密备份导出 / 导入</h3>
+              <p style="margin:0; font-size:12px; color:var(--text-secondary);">用备份密码加密 profile 列表（PBKDF2+HMAC-CTR），导入时需同一密码。</p>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <input v-model="encBackupPassword" type="password" class="input-ctrl mono" placeholder="备份密码（至少 8 位）" style="flex:1; min-width:160px;">
+                <button class="btn btn-sm btn-primary" @click="exportEncrypted">加密导出</button>
+                <label class="btn btn-sm btn-secondary" style="cursor:pointer;">
+                  <span>加密导入</span>
+                  <input type="file" accept=".json" style="display:none;" @change="onImportEncryptedFile">
+                </label>
+              </div>
+            </div>
+          </div>
           <div class="panel-card panel-pad">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
               <h3 style="margin:0; font-size:14.5px;">导出配置</h3>
@@ -484,6 +506,37 @@
               <div>Python 运行时：<span class="mono">{{ diagInfo.python_version || '-' }} ({{ diagInfo.python || '-' }})</span></div>
               <div>浏览器内核：<span class="mono" :style="{ color: diagInfo.chrome_available ? 'var(--accent)' : '#fb7185' }">{{ diagInfo.chrome_exe || '-' }}</span></div>
               <div>数据目录：<span class="mono">{{ diagInfo.profiles_dir || '-' }}</span></div>
+            </div>
+          </div>
+
+          <div class="panel-card panel-pad">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <h3 style="margin:0; font-size:15px;">扩展目录扫描</h3>
+                <p style="margin:4px 0 0; font-size:12px; color:var(--text-secondary);">列出扩展目录下各 manifest.json 的 name / version / permissions（仅限全局 extensions_dir 与应用 extensions/ 目录内）。</p>
+              </div>
+              <button class="btn btn-sm btn-secondary" @click="scanExtensions" :disabled="isScanningExt">{{ isScanningExt ? '扫描中...' : '扫描扩展' }}</button>
+            </div>
+            <div v-if="extensionsResult.length" class="alert-box" style="display:flex; flex-direction:column; gap:4px; max-height:220px; overflow-y:auto;">
+              <div v-for="e in extensionsResult" :key="e.path" class="mono" style="font-size:11.5px;">
+                {{ e.name }} v{{ e.version || '?' }} (MV{{ e.manifest_version || '?' }}) · {{ (e.permissions || []).join(', ') || '无权限声明' }}
+              </div>
+            </div>
+            <div v-else-if="extensionsScanned" class="alert-box">未发现扩展（请先在「全局设置」填写 extensions_dir）。</div>
+          </div>
+
+          <div class="panel-card panel-pad">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <div>
+                <h3 style="margin:0; font-size:15px;">代理健康检查</h3>
+                <p style="margin:4px 0 0; font-size:12px; color:var(--text-secondary);">对所有启用自定义代理的配置逐个测试连通性（不自动换线）。</p>
+              </div>
+              <button class="btn btn-sm btn-secondary" @click="checkProxyHealth" :disabled="isCheckingProxy">{{ isCheckingProxy ? '检测中...' : '检测全部代理' }}</button>
+            </div>
+            <div v-if="proxyHealthResults.length" class="alert-box" style="display:flex; flex-direction:column; gap:4px; max-height:220px; overflow-y:auto;">
+              <div v-for="r in proxyHealthResults" :key="r.id" class="mono" style="font-size:11.5px;" :style="{ color: r.success ? 'var(--accent)' : '#fb7185' }">
+                #{{ r.id }} {{ r.name }} · {{ r.success ? ('OK ' + (r.ip || '') + ' ' + (r.latency_ms || '') + 'ms') : ('失败: ' + (r.error || '未知')) }}
+              </div>
             </div>
           </div>
 
@@ -630,6 +683,11 @@
             <div>
               <label class="field-label">本配置附加启动参数（仅 -- 开头，空格分隔；如 Clearcote: --fingerprint=seed-1 --fingerprint-platform=windows --fingerprint-tls-profile=chrome-151）</label>
               <input v-model="editForm.extra_args" type="text" class="input-ctrl mono" placeholder="例如 --fingerprint=my-seed --fingerprint-tls-profile=chrome-151">
+              <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:5px;">
+                <button type="button" class="btn btn-sm btn-secondary" @click="applyKernelPreset('clearcote')" title="填入 Clearcote 推荐参数">填入 Clearcote 预设</button>
+                <button type="button" class="btn btn-sm btn-secondary" @click="applyKernelPreset('fingerprint')" title="填入 fingerprint-chromium 推荐参数">填入 fingerprint-chromium 预设</button>
+              </div>
+              <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">提示：仅当「独立浏览器内核」指向对应内核时才生效；预设使用本配置 id 作为确定性 seed。</div>
             </div>
             <div><label class="field-label">User-Agent</label><textarea v-model="editForm.environment.ua" rows="2" class="textarea-ctrl mono" style="font-size:11px;"></textarea></div>
             <div class="form-grid-2">
@@ -865,6 +923,14 @@
         const exportOutput = ref('');
         const proxyPlaygroundAddr = ref('http://127.0.0.1:8080');
         const proxyPlaygroundRes = ref(null);
+        const genCount = ref(5);
+        const isGenerating = ref(false);
+        const encBackupPassword = ref('');
+        const isScanningExt = ref(false);
+        const extensionsResult = ref([]);
+        const extensionsScanned = ref(false);
+        const isCheckingProxy = ref(false);
+        const proxyHealthResults = ref([]);
         const totpSearch = ref('');
 
         const appSettings = reactive({
@@ -1244,6 +1310,59 @@
         const openProfileFolder = (p) => fetch('/api/open-folder?profile_id=' + encodeURIComponent(p.id), { method: 'POST' });
         const openLogsFolder = () => fetch('/api/open-folder?kind=logs', { method: 'POST' });
 
+        const runBatchGenerate = async () => {
+          isGenerating.value = true;
+          try {
+            const data = await (await fetch('/api/profiles/batch-generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: Number(genCount.value) || 1 }) })).json();
+            if (data.success) { await fetchProfiles(); showToast(`已生成 ${data.count} 个配置`); }
+            else showToast(data.error || '生成失败', 'error');
+          } finally { isGenerating.value = false; }
+        };
+        const exportEncrypted = async () => {
+          if (!encBackupPassword.value || encBackupPassword.value.length < 8) return showToast('备份密码至少 8 位', 'error');
+          const data = await (await fetch('/api/profiles/export-encrypted', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: encBackupPassword.value, ids: null }) })).json();
+          if (!data.success) return showToast(data.error || '导出失败', 'error');
+          const blob = new Blob([data.content], { type: 'application/json;charset=utf-8' });
+          const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `mpbh_encrypted_backup_${new Date().toISOString().slice(0, 10)}.json`; a.click(); URL.revokeObjectURL(a.href);
+          showToast(`已加密导出 ${data.count} 个配置`);
+        };
+        const onImportEncryptedFile = (ev) => {
+          const file = ev.target.files?.[0]; if (!file) return;
+          if (!encBackupPassword.value) { showToast('请先填写备份密码', 'error'); ev.target.value = ''; return; }
+          const reader = new FileReader();
+          reader.onload = async () => {
+            const data = await (await fetch('/api/profiles/import-encrypted', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: String(reader.result || ''), password: encBackupPassword.value, overwrite_existing: false }) })).json();
+            if (data.success) { await fetchProfiles(); showToast(`已导入 ${data.added} 个（更新 ${data.updated} 个）`); }
+            else showToast(data.error || '导入失败', 'error', 4000);
+          };
+          reader.readAsText(file); ev.target.value = '';
+        };
+        const scanExtensions = async () => {
+          isScanningExt.value = true; extensionsScanned.value = true;
+          try {
+            const data = await (await fetch('/api/extensions/scan')).json();
+            extensionsResult.value = data.success ? (data.extensions || []) : [];
+            if (!data.success) showToast(data.error || '扫描失败', 'error');
+          } finally { isScanningExt.value = false; }
+        };
+        const checkProxyHealth = async () => {
+          isCheckingProxy.value = true;
+          try {
+            const data = await (await fetch('/api/proxies/health')).json();
+            proxyHealthResults.value = data.success ? (data.results || []) : [];
+            if (!data.success) showToast(data.error || '检测失败', 'error');
+          } finally { isCheckingProxy.value = false; }
+        };
+        const applyKernelPreset = (kind) => {
+          const id = editForm.id || 'new';
+          const os = editForm.environment?.os === 'Mac' ? 'macos' : 'windows';
+          if (kind === 'clearcote') {
+            editForm.extra_args = `--fingerprint=mpbh-${id} --fingerprint-platform=${os} --fingerprint-tls-profile=chrome-151`;
+          } else {
+            editForm.extra_args = `--fingerprint=${id}`;
+          }
+          showToast('已填入推荐参数（请确认已绑定对应内核）', 'info', 2000);
+        };
         const testCurrentProxy = async () => {
           if (!editForm.proxy_server) return showToast('请先填写代理地址', 'error');
           isTestingProxy.value = true; proxyTestResult.value = null;
@@ -1295,7 +1414,9 @@
           tileRunningWindows, closeAllWindows, exportLiveCookies, onImportCookiesFile,
           batchLaunchSelected, batchCloseSelected, batchDeleteSelected, openBatchEditModal, submitBatchEdit, onBatchFileSelected, submitBatchImport,
           runExport, openExportWithSelected, downloadExportFile, onImportBackupFile, copyText, openProfilesFolder, openProfileFolder, openLogsFolder,
-          testCurrentProxy, testPlaygroundProxy, loadDiagnostics, saveAppSettings, formatTotp, getCatClass, API_TOKEN
+          testCurrentProxy, testPlaygroundProxy, loadDiagnostics, saveAppSettings, formatTotp, getCatClass, API_TOKEN,
+          genCount, isGenerating, encBackupPassword, isScanningExt, extensionsResult, extensionsScanned, isCheckingProxy, proxyHealthResults,
+          runBatchGenerate, exportEncrypted, onImportEncryptedFile, scanExtensions, checkProxyHealth, applyKernelPreset
         };
       }
     }).mount('#app');

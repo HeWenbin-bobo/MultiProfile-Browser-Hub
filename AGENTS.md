@@ -157,12 +157,12 @@
 | P2 | 后端重启后不追踪已启动窗口 | ✅ 已做（data/running.json + PID/CDP 双校验恢复） | backend.py `running_processes` | 重启后 `/api/profiles` 能识别或清理旧窗口 |
 | P2 | `app_runner.py` 与 `backend.py` 各有一份 settings 默认值 | ✅ 已做（导入 backend.DEFAULT_SETTINGS） | app_runner.py | 统一导入 `DEFAULT_SETTINGS`，不漂移 |
 | P2 | `/api/profiles` 每 3 秒轮询扫 SQLite Cookies 摘要 | ✅ 已做（15s TTL `_SUMMARY_CACHE`） | backend.py | profile 多时延迟可接受（或加 TTL / 独立接口） |
-| P2 | Windows zip 未内置 Python 运行时（本机无 `../runtime`） | ⬜ 待做（需提供 `../runtime` 目录或改 README 说明） | build_github_releases.py / release 说明 | README 与实际产物一致 |
-| P3 | 批量生成互不重复的 profile 模板 | ✅ 已做（POST /api/profiles/batch-generate） | backend.py + index.html | 生成 N 个后 `screen+lang+timezone+ua` 无重复 |
-| P3 | 加密备份导出（复用 vault_crypto） | ✅ 已做（export-encrypted / import-encrypted） | backend.py + vault_crypto.py | 导出包无法用错误密码解开 |
-| P3 | 代理健康检查（定时测出口 IP/延迟，不自动换线） | ✅ 已做（GET /api/proxies/health，手动触发） | scheduler + proxypool | 失败标记显示在面板 |
-| P3 | 扩展目录管理 UI（列 manifest name/version/permissions） | ✅ 后端已做（GET /api/extensions/scan）；前端按钮未加 | backend.py + index.html | 页面显示扩展列表 |
-| P3 | 外部内核预设（Clearcote / fingerprint-chromium 参数提示） | ⬜ 待做（文档已写，UI 提示未加） | index.html | 编辑页显示推荐 `extra_args` |
+| P2 | Windows zip 未内置 Python 运行时（本机无 `../runtime`） | ✅ README 已说明两种包形态（有 runtime/ 可直接用，无则需系统 Python 3.10+） | README.md | README 与实际产物一致 |
+| P3 | 批量生成互不重复的 profile 模板 | ✅ 已做（POST /api/profiles/batch-generate + 备份页「批量生成」卡片） | backend.py + index.html | 生成 N 个后 `screen+lang+timezone+ua` 无重复 |
+| P3 | 加密备份导出（复用 vault_crypto） | ✅ 已做（export-encrypted / import-encrypted + 备份页「加密备份」卡片） | backend.py + vault_crypto.py + index.html | 导出包无法用错误密码解开 |
+| P3 | 代理健康检查（定时测出口 IP/延迟，不自动换线） | ✅ 已做（GET /api/proxies/health + 设置页「检测全部代理」按钮） | backend.py + index.html | 失败标记显示在面板 |
+| P3 | 扩展目录管理 UI（列 manifest name/version/permissions） | ✅ 已做（后端 GET /api/extensions/scan + 设置页「扫描扩展」卡片） | backend.py + index.html | 页面显示扩展列表 |
+| P3 | 外部内核预设（Clearcote / fingerprint-chromium 参数提示） | ✅ 已做（编辑页「填入 Clearcote 预设 / fingerprint-chromium 预设」按钮） | index.html | 编辑页显示推荐 `extra_args` |
 | P3 | `extra_args` 危险参数校验（禁 `--user-data-dir` 等覆盖） | ✅ 已做（`_validate_extra_args`，add/update/launch 三处） | backend.py | 拒绝覆盖核心路径的参数 |
 
 ### P0 细节
