@@ -137,6 +137,20 @@ class TestBackendSecurity(unittest.TestCase):
         self.assertEqual(wg["vendor"], "Google Inc. (NVIDIA)")
         self.assertIn("Direct3D11", wg["renderer"])
 
+    def test_augment_extra_args_disables_kernel_canvas_spoofing(self):
+        import backend
+        # no --fingerprint engine -> untouched
+        self.assertEqual(backend._augment_extra_args(["--lang=en-US"]), ["--lang=en-US"])
+        # fingerprint engine -> canvas spoofing disabled once
+        out = backend._augment_extra_args(["--fingerprint=1", "--fingerprint-brand=Chrome"])
+        self.assertIn("--disable-spoofing=canvas", out)
+        self.assertEqual(out.count("--disable-spoofing=canvas"), 1)
+        # existing --disable-spoofing list gets canvas merged, not duplicated
+        out2 = backend._augment_extra_args(["--fingerprint=1", "--disable-spoofing=gpu"])
+        self.assertIn("--disable-spoofing=gpu,canvas", out2)
+        out3 = backend._augment_extra_args(["--fingerprint=1", "--disable-spoofing=canvas"])
+        self.assertEqual(out3.count("--disable-spoofing=canvas"), 1)
+
 
 class TestCorruptProfiles(unittest.TestCase):
     def test_corrupt_profiles_refused_and_backed_up(self):

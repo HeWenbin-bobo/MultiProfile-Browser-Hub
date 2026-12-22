@@ -1144,6 +1144,32 @@ def _validate_extra_args(raw: str) -> Optional[str]:
     return None
 
 
+def _augment_extra_args(tokens: List[str]) -> List[str]:
+    """Append `--disable-spoofing=canvas` when an external kernel fingerprint engine is on.
+
+    fingerprint-chromium v150 (Windows) deadlocks toDataURL/getImageData when its
+    canvas spoofing runs together with our CDP canvas noise injection (verified
+    live); disabling only its canvas spoofing keeps our CDP canvas noise in charge.
+    Unknown switches are ignored by other Chromium builds, so this is safe for
+    Clearcote-style flags too.
+    """
+    if not any(t.split("=", 1)[0].lower() == "--fingerprint" for t in tokens):
+        return list(tokens)
+    out: List[str] = []
+    saw_disable = False
+    for t in tokens:
+        if t.split("=", 1)[0].lower() == "--disable-spoofing":
+            saw_disable = True
+            vals = [v for v in t.split("=", 1)[1].split(",") if v]
+            if "canvas" not in vals:
+                vals.append("canvas")
+            t = "--disable-spoofing=" + ",".join(vals)
+        out.append(t)
+    if not saw_disable:
+        out.append("--disable-spoofing=canvas")
+    return out
+
+
 def _locked_error() -> dict:
     return {"success": False, "error": "本地保险库已锁定，请先在侧边栏输入主密码解锁后再执行此操作"}
 
@@ -2214,16 +2240,16 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
     # --fingerprint=<seed> --fingerprint-tls-profile=chrome-151). Same rule:
     # only tokens starting with "--" are forwarded.
     profile_extra_args = (profile.get("extra_args") or "").strip()
+    extra_tokens: List[str] = []
     if profile_extra_args:
         err_args = _validate_extra_args(profile_extra_args)
         if err_args:
             return {"success": False, "error": err_args}
         try:
-            for tok in shlex.split(profile_extra_args, posix=(sys.platform != "win32")):
-                if tok.startswith("--"):
-                    cmd.append(tok)
+            extra_tokens = [t for t in shlex.split(profile_extra_args, posix=(sys.platform != "win32")) if t.startswith("--")]
         except Exception:
-            pass
+            extra_tokens = []
+    cmd.extend(_augment_extra_args(extra_tokens))
 
     landing_url = override_url or profile.get("start_url") or settings.get("default_landing_page") or "https://example.com"
     cmd.append(landing_url)

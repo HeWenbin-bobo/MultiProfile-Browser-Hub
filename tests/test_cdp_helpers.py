@@ -140,6 +140,28 @@ class TestTamperResistanceMarkers(unittest.TestCase):
         # native brand checks run before spoofed WebGL values
         self.assertIn("const nativeResult = orig.apply(this, arguments);", s)
 
+    def test_round2_markers_native_shapes(self):
+        fp = {"os": "Windows", "screen": "1280x720", "lang": "en-US,en;q=0.9",
+              "webgl_vendor": "Google Inc. (NVIDIA)", "canvas_noise": True,
+              "audio_noise": True, "timezone": "Auto", "dpr": 1.25}
+        s = cdp_helper.build_environment_script("1", fp)
+        # languages returns the same frozen array each call
+        self.assertIn("const langsArr = Object.freeze([...cfg.langs]);", s)
+        self.assertIn("defGetter(Navigator.prototype, 'languages', () => langsArr);", s)
+        # GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium) matches stock Chrome
+        self.assertIn("WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)", s)
+        # promise-returning wrappers brand-check through the original method
+        self.assertIn("const brandChecked = (orig, thisArg, args, produce)", s)
+        self.assertIn("brandChecked(orig, self, args,", s)
+        self.assertIn("brandChecked(orig, this, arguments, () => null)", s)
+        # devices live on MediaDeviceInfo.prototype / InputDeviceInfo.prototype (no own props)
+        self.assertIn("typeof MediaDeviceInfo !== 'undefined' ? MediaDeviceInfo.prototype : Object.prototype", s)
+        self.assertIn("Object.create(d.kind === 'videoinput' ? inputProto : deviceProto)", s)
+        self.assertIn("getCapabilities()", s)
+        # battery is a BatteryManager instance with no own properties
+        self.assertIn("batteryProto = typeof BatteryManager !== 'undefined' && BatteryManager.prototype", s)
+        self.assertIn("batteryInstance = Object.create(batteryProto);", s)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -181,3 +181,43 @@
   - 探针：getter 错误 `this` 抛 TypeError、`matchMedia` 无自有 `prototype` 且错误 `this` 抛错、`MediaQueryList` 原型/instanceof 正确、WebGL 扩展同 context 同对象且无自有属性、`vendor="Google Inc. (NVIDIA)"`、`renderer="ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"`、`MAX_VERTEX_UNIFORM_VECTORS=4095`、voices 跨调用同对象/无自有属性、AudioContext `sampleRate` 错误 `this` 抛错、Worker 仍被覆盖。
   - `bot-detector.rebrowser.net`：20 项无红（`nativeTampering` 等仍绿）；`nowsecure.nl` 仍通过并下发 `cf_clearance`。
   - `extra_args="--headless=new"` 被拒；fingerprint-chromium 完整预设被接受；`/` 页面含新预设与提示。
+
+## 8. 第二轮研究（2026-12-22，`research/cloudflare-antidetection-r2`）
+
+在第一轮（v2.4.0）基础上继续用真实 Chrome 158 做 native vs patched 对比探针，并**实际下载运行 `adryfish/fingerprint-chromium` v150（Windows zip，193.7 MB）** 验证外部内核。
+
+### 8.1 第二轮发现与修复
+
+| 发现（真实 Chrome 158 对比） | 修复 |
+|---|---|
+| `navigator.languages` 原生每次返回**同一冻结数组**（`===` 为 true）；注入脚本每次 `Object.freeze([...])` 返回新数组 | 预创建 `langsArr` 并复用；Worker 脚本同样复用 |
+| WebGL2 `SHADING_LANGUAGE_VERSION` 原生为 `WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)`（3.0 不是 3.00） | 修正字符串 |
+| `enumerateDevices()` 原生返回 `MediaDeviceInfo.prototype` 实例（`toString` 为 `[object MediaDeviceInfo]`，`videoinput` 为 `InputDeviceInfo` 且有 `getCapabilities()`，实例无自有属性）；项目用自定义 `deviceProto` 导致 `Object.prototype.toString` 为 `[object Object]`、无 `getCapabilities` | 改为在原生 `MediaDeviceInfo.prototype` 上装 getter + `toJSON`，在 `InputDeviceInfo.prototype` 上装 `getCapabilities`；`videoinput` 用 `InputDeviceInfo.prototype` |
+| `navigator.getBattery()` 原生返回 `BatteryManager` 实例（无自有属性，getter 在原型）；项目返回普通对象字面量（`[object Object]`、自有属性一堆） | 改为 `Object.create(BatteryManager.prototype)` + 原型 getter + WeakMap 数据，多次调用返回同一实例 |
+| `enumerateDevices` / `getBattery` / `requestAdapter` 等 promise 方法在错误 `this` 上原生抛 `TypeError`；v2.4 包装只调 `orig.apply(this)` 后直接返回 `Promise.resolve(...)`，错误 `this` 不抛错（异步拒绝也没有） | 新增 `brandChecked(orig, thisArg, args, produce)`：用调用者 `this` 调原生方法，原生抛 `TypeError` 就同步抛；原生返回 Promise 时 `then` 后再给伪装值 |
+| `fingerprint-chromium` v150（Windows）同时开 `--fingerprint` 内核 Canvas 伪装与我们的 CDP Canvas 注入时，`toDataURL()`/`getImageData()` **死锁**，页面渲染线程卡住、CDP 无响应 | ① 启动时若 `extra_args` 含 `--fingerprint*`，后端自动追加 `--disable-spoofing=canvas`（已有 `--disable-spoofing=...` 则合并 `canvas`）；② UI 的 fingerprint-chromium 预设也直接带上；③ 文档注明 Canvas 噪点由本项目 CDP 注入负责 |
+
+### 8.2 fingerprint-chromium 实测（adryfish/fingerprint-chromium v150.0.7871.186，Windows zip）
+
+- 下载 193.7 MB（单连接约 80 KB/s，改 16 线程分块 45 秒完成），解压 76 项；`_is_chromium_executable` 通过，`detect_browser_version` 返回 `150.0.7871.186`（`--version` 正常，无需 manifest 回退）。
+- 用本项目隔离后端绑定 `chrome.exe` + 预设参数启动成功（`/test-env` 可读）：
+  - UA：`Chrome/150.0.7871.186`（本项目把内核 `150.0.0.0` 重写为完整版本）；UA-CH 品牌：`Not;A=Brand 8`、`Chromium 150`、`Google Chrome 150`（`--fingerprint-brand=Chrome` 生效，补上了 Clearcote 缺的 `Google Chrome` 品牌）；`fullVersionList` 为 `150.0.7871.182`（内核自带，比 manifest 低几个补丁号，可接受）。
+  - 语言 `en-US,en`、时区 `Asia/Tokyo`、`hardwareConcurrency=8`（`--fingerprint-hardware-concurrency=8`）、`deviceMemory=16`（内核生成，项目 CDP 覆盖为配置值 8）、`platform=Win32`、`webdriver=false`。
+  - `--fingerprint-brand-version=150.0.7871.186` 实测可把 UA-CH `fullVersionList`/`uaFullVersion` 对齐到 manifest 版本；`--fingerprint-platform-version=15.0.0` 实测可改 `platformVersion`（默认 19.0.0）。
+  - WebGL：`--fingerprint` 下内核自动选 GPU（本次 Intel `ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) ...)`、`MAX_VERTEX_UNIFORM_VECTORS=4096`）；因本项目 CDP 注入后展示的是配置的 NVIDIA RTX 3060 模板（`MAX_VERTEX_UNIFORM_VECTORS=4095`）。若想保留内核 GPU 伪装，可设 `--disable-spoofing=gpu` 或在 UI 选 Intel 模板。
+  - **冲突**：`--fingerprint` 的 Canvas 伪装与我们的 `toDataURL`/`getImageData` 注入一起会死锁（页面卡住、CDP 超时）。加 `--disable-spoofing=canvas` 后页面正常、`toDataURL` 与 `getImageData` 正常返回、CDP 注入生效。
+  - 无 `--fingerprint` 时内核不改指纹（UA 仍是 `150.0.0.0`、UA-CH 无 `Google Chrome`、语言/时区跟随宿主）。
+- 预设参数最终形态：`--fingerprint=<id> --fingerprint-platform=<os> --fingerprint-brand=Chrome --fingerprint-hardware-concurrency=<n> --lang=<lang> --accept-lang=<list> --disable-spoofing=canvas [--timezone=<tz>]`；后端兜底自动追加/合并 `--disable-spoofing=canvas`。
+
+### 8.3 回归实测（v2.4 + 第二轮修复）
+
+- `bot-detector.rebrowser.net`：20 项检测无红（16 绿 + 4 项需主动调用占位）。
+- `nowsecure.nl`：通过并下发 `cf_clearance`。
+- 探针：`enumerateDevices`/`getBattery`/`requestAdapter`/`getVoices` 错误 `this` 均抛 `TypeError`；设备 `toString` 为 `[object MediaDeviceInfo]`/`[object InputDeviceInfo]`、实例无自有属性、`getCapabilities` 仅 `videoinput` 有；battery 为 `[object BatteryManager]`、无自有属性、同实例；`navigator.languages === navigator.languages` 为 true；GLSL 字符串对齐；WebGL 渲染器/4095 保持。
+- 测试：`tests/` 增至 26 用例（新增第二轮标记与 `_augment_extra_args` 用例）。
+
+### 8.4 仍未覆盖（诚实边界）
+
+- `navigator.gpu.requestAdapter()` 仍返回 `null`（原生有 adapter，含 `info.vendor/architecture` 等）；`document.fonts`、插件列表、WebRTC 媒体设备标签等仍属内核级差异。
+- 时区/语言与 IP 地理一致性、住宅 IP、真人行为节奏仍是非代码层建议。
+- fingerprint-chromium 预设与我们的 CDP 注入同时开启时，部分内核级伪装（Canvas 已关闭；WebGL 以 CDP 为准）会由 CDP 覆盖，属「二选一」设计。

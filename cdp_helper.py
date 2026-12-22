@@ -446,10 +446,25 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     }} catch (_) {{}}
   }};
 
+  // For promise-returning natives: call the original with the caller's `this`
+  // so a wrong receiver rejects/throws TypeError exactly like the native method,
+  // and only replace the resolved value.
+  const brandChecked = (orig, thisArg, args, produce) => {{
+    const res = orig.apply(thisArg, args);
+    const settle = (err) => {{
+      if (err instanceof TypeError) throw err;
+      return produce();
+    }};
+    if (res && typeof res.then === 'function') return res.then(() => produce(), settle);
+    return Promise.resolve(produce());
+  }};
+
   // 1. Navigator & Screen properties
+  // Native `navigator.languages` returns the same frozen array each call.
+  const langsArr = Object.freeze([...cfg.langs]);
   defGetter(Navigator.prototype, 'platform', () => cfg.platform);
   defGetter(Navigator.prototype, 'language', () => cfg.lang);
-  defGetter(Navigator.prototype, 'languages', () => Object.freeze([...cfg.langs]));
+  defGetter(Navigator.prototype, 'languages', () => langsArr);
   defGetter(Navigator.prototype, 'hardwareConcurrency', () => cfg.cores);
   defGetter(Navigator.prototype, 'deviceMemory', () => cfg.memory);
 
@@ -573,7 +588,7 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
             ? 'WebGL 2.0 (OpenGL ES 3.0 Chromium)'
             : 'WebGL 1.0 (OpenGL ES 2.0 Chromium)';
           case 35724: return isWebGL2
-            ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.00 Chromium)'
+            ? 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)'
             : 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
           default: return nativeResult;
         }}
@@ -733,31 +748,73 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
   }}
 
   // 5. Deterministic MediaDevices enumerateDevices()
+  // Shape matches native Chrome: MediaDeviceInfo.prototype carries the getters
+  // (and Symbol.toStringTag), so instances have no own properties and
+  // Object.prototype.toString.call(info) === '[object MediaDeviceInfo]'.
   if (typeof MediaDevices !== 'undefined' && MediaDevices.prototype.enumerateDevices) {{
-    const mediaInfoBase = typeof MediaDeviceInfo !== 'undefined' ? MediaDeviceInfo.prototype : Object.prototype;
-    const deviceProto = Object.create(mediaInfoBase);
+    const deviceProto = typeof MediaDeviceInfo !== 'undefined' ? MediaDeviceInfo.prototype : Object.prototype;
+    const inputProto = typeof InputDeviceInfo !== 'undefined' && InputDeviceInfo.prototype
+      ? InputDeviceInfo.prototype : deviceProto;
     const rawByInfo = new WeakMap();
-    for (const prop of ['deviceId', 'kind', 'label', 'groupId']) {{
-      const getter = maskFn(Object.getOwnPropertyDescriptor({{
-        get [prop]() {{ return rawByInfo.get(this)[prop]; }},
-      }}, prop).get, 'get ' + prop, 0);
-      Object.defineProperty(deviceProto, prop, {{ get: getter, enumerable: true, configurable: true }});
+    if (deviceProto !== Object.prototype) {{
+      for (const prop of ['deviceId', 'kind', 'label', 'groupId']) {{
+        try {{
+          const holder = {{
+            get [prop]() {{
+              const d = rawByInfo.get(this);
+              if (!d) throw new TypeError('Illegal invocation');
+              return d[prop];
+            }},
+          }};
+          Object.defineProperty(deviceProto, prop, {{
+            get: maskFn(Object.getOwnPropertyDescriptor(holder, prop).get, 'get ' + prop, 0),
+            enumerable: true,
+            configurable: true,
+          }});
+        }} catch (_) {{}}
+      }}
+      try {{
+        const toJsonHolder = {{
+          toJSON() {{
+            const d = rawByInfo.get(this);
+            if (!d) throw new TypeError('Illegal invocation');
+            return {{ deviceId: d.deviceId, kind: d.kind, label: d.label, groupId: d.groupId }};
+          }},
+        }};
+        Object.defineProperty(deviceProto, 'toJSON', {{
+          value: maskFn(toJsonHolder.toJSON, 'toJSON', 0),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        }});
+      }} catch (_) {{}}
     }}
-    Object.defineProperty(deviceProto, 'toJSON', {{
-      value: maskFn(({{
-        toJSON() {{ return {{ ...rawByInfo.get(this) }}; }},
-      }}).toJSON, 'toJSON', 0),
-      enumerable: false,
-    }});
+    if (inputProto !== deviceProto) {{
+      // Native InputDeviceInfo has getCapabilities() (no own props on the instance).
+      try {{
+        const capsHolder = {{
+          getCapabilities() {{
+            if (!rawByInfo.get(this)) throw new TypeError('Illegal invocation');
+            return {{}};
+          }},
+        }};
+        Object.defineProperty(inputProto, 'getCapabilities', {{
+          value: maskFn(capsHolder.getCapabilities, 'getCapabilities', 0),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        }});
+      }} catch (_) {{}}
+    }}
 
-    patchMethod(MediaDevices.prototype, 'enumerateDevices', () => ({{
+    patchMethod(MediaDevices.prototype, 'enumerateDevices', (orig) => ({{
       enumerateDevices() {{
-        const list = cfg.mediaDevices.map((d) => {{
-          const info = Object.create(deviceProto);
+        const self = this, args = arguments;
+        return brandChecked(orig, self, args, () => cfg.mediaDevices.map((d) => {{
+          const info = Object.create(d.kind === 'videoinput' ? inputProto : deviceProto);
           rawByInfo.set(info, d);
           return info;
-        }});
-        return Promise.resolve(list);
+        }}));
       }},
     }}).enumerateDevices);
   }}
@@ -831,28 +888,77 @@ def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
     }}).getVoices);
   }}
   if (typeof GPU !== 'undefined' && GPU.prototype && GPU.prototype.requestAdapter) {{
-    patchMethod(GPU.prototype, 'requestAdapter', () => ({{
-      requestAdapter() {{ return Promise.resolve(null); }},
+    patchMethod(GPU.prototype, 'requestAdapter', (orig) => ({{
+      requestAdapter() {{
+        return brandChecked(orig, this, arguments, () => null);
+      }},
     }}).requestAdapter);
   }}
 
   // 7. Normalized Battery status for desktop consistency
+  // Shape matches native Chrome: a BatteryManager instance (no own properties;
+  // values live on BatteryManager.prototype getters).
   if (typeof Navigator !== 'undefined' && Navigator.prototype.getBattery) {{
-    patchMethod(Navigator.prototype, 'getBattery', () => ({{
+    let batteryInstance = null;
+    patchMethod(Navigator.prototype, 'getBattery', (orig) => ({{
       getBattery() {{
-        return Promise.resolve({{
-          charging: true,
-          chargingTime: 0,
-          dischargingTime: Infinity,
-          level: 1,
-          onchargingchange: null,
-          onchargingtimechange: null,
-          ondischargingtimechange: null,
-          onlevelchange: null,
-          addEventListener: () => {{}},
-          removeEventListener: () => {{}},
-          dispatchEvent: () => false,
-        }});
+        const ensureBattery = () => {{
+          if (batteryInstance) return batteryInstance;
+          const batteryProto = typeof BatteryManager !== 'undefined' && BatteryManager.prototype
+            ? BatteryManager.prototype : Object.prototype;
+          const batteryValues = {{ charging: true, chargingTime: 0, dischargingTime: Infinity, level: 1 }};
+          const batteryData = new WeakMap();
+          if (batteryProto !== Object.prototype) {{
+            for (const prop of ['charging', 'chargingTime', 'dischargingTime', 'level']) {{
+              try {{
+                const holder = {{
+                  get [prop]() {{
+                    const d = batteryData.get(this);
+                    if (!d) throw new TypeError('Illegal invocation');
+                    return d[prop];
+                  }},
+                }};
+                Object.defineProperty(batteryProto, prop, {{
+                  get: maskFn(Object.getOwnPropertyDescriptor(holder, prop).get, 'get ' + prop, 0),
+                  enumerable: true,
+                  configurable: true,
+                }});
+              }} catch (_) {{}}
+            }}
+            for (const prop of ['onchargingchange', 'onchargingtimechange', 'ondischargingtimechange', 'onlevelchange']) {{
+              try {{
+                Object.defineProperty(batteryProto, prop, {{
+                  get() {{ return null; }},
+                  set(_v) {{}},
+                  enumerable: true,
+                  configurable: true,
+                }});
+              }} catch (_) {{}}
+            }}
+            for (const method of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {{
+              try {{
+                if (typeof batteryProto[method] === 'function') {{
+                  const holder = {{
+                    [method]() {{
+                      if (!batteryData.get(this)) throw new TypeError('Illegal invocation');
+                      return method === 'dispatchEvent' ? false : undefined;
+                    }},
+                  }};
+                  Object.defineProperty(batteryProto, method, {{
+                    value: maskFn(holder[method], method, method === 'dispatchEvent' ? 1 : 2),
+                    writable: true,
+                    configurable: true,
+                    enumerable: true,
+                  }});
+                }}
+              }} catch (_) {{}}
+            }}
+          }}
+          batteryInstance = Object.create(batteryProto);
+          batteryData.set(batteryInstance, batteryValues);
+          return batteryInstance;
+        }};
+        return brandChecked(orig, this, arguments, ensureBattery);
       }},
     }}).getBattery);
   }}
@@ -1010,7 +1116,7 @@ def build_worker_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
   defGetter(WorkerNavigator.prototype, 'hardwareConcurrency', () => cfg.cores);
   defGetter(WorkerNavigator.prototype, 'deviceMemory', () => cfg.memory);
   defGetter(WorkerNavigator.prototype, 'language', () => cfg.lang);
-  defGetter(WorkerNavigator.prototype, 'languages', () => Object.freeze([...cfg.langs]));
+  defGetter(WorkerNavigator.prototype, 'languages', (() => {{ const a = Object.freeze([...cfg.langs]); return () => a; }})());
   defGetter(WorkerNavigator.prototype, 'platform', () => cfg.platform);
 }})();
 """
