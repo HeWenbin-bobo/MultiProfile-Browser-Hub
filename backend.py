@@ -1368,36 +1368,77 @@ async def change_vault_password(req: VaultChangePasswordRequest):
 
 
 # ----------------- System & Browser Discovery -----------------
+def _extensions_allowed_roots() -> List[str]:
+    """Trusted roots for extension scanning: configured extensions_dir + APP_DIR/extensions."""
+    roots = []
+    configured = (load_settings().get("extensions_dir") or "").strip()
+    if configured:
+        p = Path(configured)
+        if not p.is_absolute():
+            p = APP_DIR / p
+        roots.append(os.path.realpath(str(p)))
+    roots.append(os.path.realpath(str(APP_DIR / "extensions")))
+    return roots
+
+
+def _is_within(path_real: str, root_real: str) -> bool:
+    try:
+        return os.path.commonpath([path_real, root_real]) == root_real
+    except ValueError:
+        return False
+
+
 @app.get("/api/extensions/scan")
 def scan_extensions(dir_path: str = Query("")):
-    """List unpacked Chromium extensions (manifest.json) under a directory."""
+    """List unpacked Chromium extensions (manifest.json) under a trusted root.
+
+    dir_path is constrained to the configured extensions_dir (or APP_DIR/extensions
+    when no dir_path given); absolute paths and symlink escapes outside those
+    roots are rejected.
+    """
     raw = (dir_path or "").strip()
-    if not raw:
-        raw = (load_settings().get("extensions_dir") or "").strip()
-    if not raw:
-        return {"success": False, "error": "未指定扩展目录"}
-    base = Path(raw)
-    if not base.is_absolute():
-        base = (APP_DIR / raw).resolve()
+    roots = _extensions_allowed_roots()
+    if raw:
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            real = os.path.realpath(str(candidate))
+            if not any(_is_within(real, r) for r in roots):
+                return {"success": False, "error": "目录不在允许的扩展根目录内"}
+        else:
+            base_dir = roots[0] if roots else os.path.realpath(str(APP_DIR / "extensions"))
+            real = os.path.realpath(str(Path(base_dir) / raw))
+            if not any(_is_within(real, r) for r in roots):
+                return {"success": False, "error": "目录不在允许的扩展根目录内"}
+    else:
+        configured = (load_settings().get("extensions_dir") or "").strip()
+        if not configured:
+            return {"success": False, "error": "未指定扩展目录（可设置全局 extensions_dir 或传入 dir_path）"}
+        real = os.path.realpath(configured if os.path.isabs(configured) else str(APP_DIR / configured))
+        if not any(_is_within(real, r) for r in roots):
+            return {"success": False, "error": "目录不在允许的扩展根目录内"}
+    base = Path(real)
     if not base.exists() or not base.is_dir():
         return {"success": False, "error": f"目录不存在: {base}"}
     found = []
     candidates = [base] if (base / "manifest.json").exists() else sorted(p for p in base.iterdir() if p.is_dir())
     for d in candidates:
-        mf = d / "manifest.json"
+        d_real = os.path.realpath(str(d))
+        if not any(_is_within(d_real, r) for r in roots):
+            continue
+        mf = Path(d_real) / "manifest.json"
         if not mf.exists():
             continue
         try:
             data = json.loads(mf.read_text(encoding="utf-8"))
             found.append({
-                "path": str(d.resolve()),
+                "path": d_real,
                 "name": data.get("name", d.name),
                 "version": data.get("version", ""),
                 "manifest_version": data.get("manifest_version", 0),
                 "permissions": data.get("permissions", [])[:20],
             })
         except Exception as e:
-            found.append({"path": str(d.resolve()), "name": d.name, "error": str(e)})
+            found.append({"path": d_real, "name": d.name, "error": str(e)})
     return {"success": True, "extensions": found}
 
 

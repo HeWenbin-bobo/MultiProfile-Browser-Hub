@@ -146,24 +146,24 @@
 | P0 | 认证代理（内联 `user:pass@` 导致 `ERR_NO_SUPPORTED_PROXIES`） | ✅ 本分支已做 | backend.py + cdp_helper.py | 认证代理返回 `PROXY_OK` |
 | P0 | Worker 上下文 `WorkerNavigator` 泄漏宿主机参数 | ✅ 本分支已做 | cdp_helper.py | Worker 内读到伪装的 cores/lang/platform |
 | P0 | 原子写盘（profiles/settings/vault） | ✅ 本分支已做 | backend.py + vault_crypto.py | 写后无 `.tmp` 残留、JSON 合法 |
-| P0 | 损坏 `profiles.json` 被静默当空列表，下一次保存覆盖原数据 | ⬜ 待做 | backend.py `load_raw_profiles` / `save_profiles` | 解析失败时备份 `.corrupt-<ts>` + 拒绝写 + API 返回错误 |
-| P0 | `.gitattributes` 缺失，Windows 检出 `.sh`/`.command` 为 CRLF 制造 diff 噪音 | ⬜ 待做 | 新增 `.gitattributes` | `git ls-files --eol` 显示脚本 `i/lf` |
-| P1 | screen / DPR / `matchMedia` 覆盖不完整 | ⬜ 待做 | cdp_helper.py | `devicePixelRatio`、`screen.orientation`、`matchMedia('(device-width)')` 与 `screen` 一致 |
-| P1 | WebGL `getSupportedExtensions()` / `WEBGL_debug_renderer_info` 未伪装 | ⬜ 待做 | cdp_helper.py | 扩展列表与 renderer 字符串一致（不出现宿主独有扩展） |
-| P1 | AudioContext `sampleRate`/`baseLatency`/`outputLatency` 为宿主值 | ⬜ 待做 | cdp_helper.py | 三个标量与 `AudioBuffer` 长度一致 |
-| P1 | `speechSynthesis.getVoices()` / `navigator.gpu` / `document.fonts` 未覆盖 | ⬜ 待做（或引导绑定 Clearcote） | cdp_helper.py 或 README | 页面读取不暴露宿主语音/GPU/字体 |
+| P0 | 损坏 `profiles.json` 被静默当空列表，下一次保存覆盖原数据 | ✅ 已做 | backend.py `load_raw_profiles` / `save_profiles` | 解析失败时备份 `.corrupt-<ts>` + 拒绝写 + API 返回错误 |
+| P0 | `.gitattributes` 缺失，Windows 检出 `.sh`/`.command` 为 CRLF 制造 diff 噪音 | ✅ 已做（仅新增 .gitattributes，未 renormalize） | 新增 `.gitattributes` | `git ls-files --eol` 显示脚本 `i/lf` |
+| P1 | screen / DPR / `matchMedia` 覆盖不完整 | ✅ 已做 | cdp_helper.py | `devicePixelRatio`、`screen.orientation`、`matchMedia('(device-width)')` 与 `screen` 一致 |
+| P1 | WebGL `getSupportedExtensions()` / `WEBGL_debug_renderer_info` 未伪装 | ✅ 已做 | cdp_helper.py | 扩展列表与 renderer 字符串一致（不出现宿主独有扩展） |
+| P1 | AudioContext `sampleRate`/`baseLatency`/`outputLatency` 为宿主值 | ✅ 已做 | cdp_helper.py | 三个标量与 `AudioBuffer` 长度一致 |
+| P1 | `speechSynthesis.getVoices()` / `navigator.gpu` / `document.fonts` 未覆盖 | ✅ voices/GPU 已做；document.fonts 仍未覆盖（需内核级） | cdp_helper.py 或 README | 页面读取不暴露宿主语音/GPU/字体 |
 | P1 | Worker `Intl` 时区/locale | ✅ 已实测跟随 CDP override | — | Worker 内 `Intl.DateTimeFormat().resolvedOptions()` = Asia/Tokyo / en-US |
-| P2 | 无自动化测试 / 无 CI | ⬜ 待做 | 新增 `tests/` + `.github/workflows/test.yml` | CI 跑 py_compile + node --check + unittest 全绿 |
-| P2 | 后端重启后不追踪已启动窗口 | ⬜ 待做 | backend.py `running_processes` | 重启后 `/api/profiles` 能识别或清理旧窗口 |
-| P2 | `app_runner.py` 与 `backend.py` 各有一份 settings 默认值 | ⬜ 待做 | app_runner.py | 统一导入 `DEFAULT_SETTINGS`，不漂移 |
-| P2 | `/api/profiles` 每 3 秒轮询扫 SQLite Cookies 摘要 | ⬜ 待做 | backend.py | profile 多时延迟可接受（或加 TTL / 独立接口） |
-| P2 | Windows zip 未内置 Python 运行时（本机无 `../runtime`） | ⬜ 待做 | build_github_releases.py / release 说明 | README 与实际产物一致 |
-| P3 | 批量生成互不重复的 profile 模板 | ⬜ 可选 | backend.py + index.html | 生成 N 个后 `screen+lang+timezone+ua` 无重复 |
-| P3 | 加密备份导出（复用 vault_crypto） | ⬜ 可选 | backend.py + vault_crypto.py | 导出包无法用错误密码解开 |
-| P3 | 代理健康检查（定时测出口 IP/延迟，不自动换线） | ⬜ 可选 | scheduler + proxypool | 失败标记显示在面板 |
-| P3 | 扩展目录管理 UI（列 manifest name/version/permissions） | ⬜ 可选 | backend.py + index.html | 页面显示扩展列表 |
-| P3 | 外部内核预设（Clearcote / fingerprint-chromium 参数提示） | ⬜ 可选 | index.html | 编辑页显示推荐 `extra_args` |
-| P3 | `extra_args` 危险参数校验（禁 `--user-data-dir` 等覆盖） | ⬜ 可选 | backend.py | 拒绝覆盖核心路径的参数 |
+| P2 | 无自动化测试 / 无 CI | ✅ 已做（tests/ 18 用例 + .github/workflows/test.yml） | 新增 `tests/` + `.github/workflows/test.yml` | CI 跑 py_compile + node --check + unittest 全绿 |
+| P2 | 后端重启后不追踪已启动窗口 | ✅ 已做（data/running.json + PID/CDP 双校验恢复） | backend.py `running_processes` | 重启后 `/api/profiles` 能识别或清理旧窗口 |
+| P2 | `app_runner.py` 与 `backend.py` 各有一份 settings 默认值 | ✅ 已做（导入 backend.DEFAULT_SETTINGS） | app_runner.py | 统一导入 `DEFAULT_SETTINGS`，不漂移 |
+| P2 | `/api/profiles` 每 3 秒轮询扫 SQLite Cookies 摘要 | ✅ 已做（15s TTL `_SUMMARY_CACHE`） | backend.py | profile 多时延迟可接受（或加 TTL / 独立接口） |
+| P2 | Windows zip 未内置 Python 运行时（本机无 `../runtime`） | ⬜ 待做（需提供 `../runtime` 目录或改 README 说明） | build_github_releases.py / release 说明 | README 与实际产物一致 |
+| P3 | 批量生成互不重复的 profile 模板 | ✅ 已做（POST /api/profiles/batch-generate） | backend.py + index.html | 生成 N 个后 `screen+lang+timezone+ua` 无重复 |
+| P3 | 加密备份导出（复用 vault_crypto） | ✅ 已做（export-encrypted / import-encrypted） | backend.py + vault_crypto.py | 导出包无法用错误密码解开 |
+| P3 | 代理健康检查（定时测出口 IP/延迟，不自动换线） | ✅ 已做（GET /api/proxies/health，手动触发） | scheduler + proxypool | 失败标记显示在面板 |
+| P3 | 扩展目录管理 UI（列 manifest name/version/permissions） | ✅ 后端已做（GET /api/extensions/scan）；前端按钮未加 | backend.py + index.html | 页面显示扩展列表 |
+| P3 | 外部内核预设（Clearcote / fingerprint-chromium 参数提示） | ⬜ 待做（文档已写，UI 提示未加） | index.html | 编辑页显示推荐 `extra_args` |
+| P3 | `extra_args` 危险参数校验（禁 `--user-data-dir` 等覆盖） | ✅ 已做（`_validate_extra_args`，add/update/launch 三处） | backend.py | 拒绝覆盖核心路径的参数 |
 
 ### P0 细节
 
