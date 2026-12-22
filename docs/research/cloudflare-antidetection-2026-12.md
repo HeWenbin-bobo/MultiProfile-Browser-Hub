@@ -1,6 +1,6 @@
 # Cloudflare 反检测研究报告（2026-12-22）
 
-> 状态：研究分支 `research/cloudflare-antidetection`；§4 的注入痕迹与 WebGL/UA-CH 偏差已按 §5 第 1–3 项完成修复（见 §7 实施记录），未改版本号（仍 2.3.0，待并入 v2.4）。
+> 状态：研究分支 `research/cloudflare-antidetection`；§4 的注入痕迹与 WebGL/UA-CH 偏差已按 §5 第 1–3 项完成修复（见 §7 实施记录），随 v2.4.0 发布。
 > 范围：核对用户提供的社区调研清单与 Thunderbit 文章、补充 `zhaotoday/fingerprint-browser` 资源库中的开源项目、梳理 Cloudflare 检测层，并用本项目 v2.3.0 与真实 Chrome 158 在本机做了实测。所有仓库星标/许可/最近提交均于 2026-12-22 通过 GitHub API 实时查询。
 
 ## 1. 结论速览
@@ -160,7 +160,7 @@
 
 ## 7. 实施记录（2026-12-22，本分支）
 
-按 §5 第 1–3 项完成代码修改并实测，未升版本号（仍 2.3.0，待并入 v2.4）：
+按 §5 第 1–3 项完成代码修改并实测，随 v2.4.0 发布：
 
 - **JS 注入可检测痕迹修复**（`cdp_helper.py`）：
   - `defGetter` 改为先调用原生 getter 再返回伪装值：错误 `this`（`Object.create(null)` / `{}` / `Object.create(Proto.prototype)`）现在与原生一致抛 `TypeError: Illegal invocation`；描述符的 `enumerable` 沿用原生。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MultiProfile Browser Hub v2.3 - Cross-Platform Isolated Browser Workspace
+"""MultiProfile Browser Hub v2.4 - Cross-Platform Isolated Browser Workspace
 ===========================================================================
 Open-source multi-profile Chromium workspace manager (Windows / macOS / Linux):
 - Portable relative-path storage for easy cross-machine migration
@@ -59,7 +59,7 @@ except ImportError:
     pyotp = None
 
 # ----------------- Paths -----------------
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 APP_DIR = Path(__file__).parent.resolve()
 DATA_DIR = APP_DIR / "data"
 PROFILES_DIR = DATA_DIR / "profiles"
@@ -1270,7 +1270,7 @@ def get_workbench():
         html = index_path.read_text(encoding="utf-8")
         html = html.replace("__MPBH_API_TOKEN__", json.dumps(API_TOKEN)[1:-1])
         return HTMLResponse(html, headers=_NO_CACHE_HEADERS)
-    return HTMLResponse("<h2>MultiProfile Browser Hub v2.3 is ready.</h2>")
+    return HTMLResponse("<h2>MultiProfile Browser Hub v2.4 is ready.</h2>")
 
 
 @app.get("/test-env")
