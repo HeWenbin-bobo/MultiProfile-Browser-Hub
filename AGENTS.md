@@ -125,6 +125,7 @@
 - **发 Release**：版本号与 `APP_VERSION` / README 徽章一致（如 `v2.2.0`）；先 `git tag -a vX.Y.Z -m "..."` 再 `git push origin vX.Y.Z`；运行 `python build_github_releases.py` 生成 `../releases/` 三个 zip（需在仓外目录，不入库），用 GitHub API（`POST /repos/{owner}/{repo}/releases`，token 从 `git credential fill` 取，勿打印）创建 release 并上传 assets；注意 Windows zip 需要相邻的 `../runtime` 便携 Python 才含运行时，缺失时 zip 仅 ~0.15MB 属正常。
 - **Release 命名规则（参考上游 `mapleleafpzw/MultiProfile-Browser-Hub` 的 Releases）**：tag 用 `vX.Y.Z`；release `name` 用 `vX.Y.Z - <英文标题式要点列表>`，要点用 Title Case、逗号分隔、最后一项前用 ` & `（例如 `v2.1.0 - Proxy Pool 1-to-1 Import, Window Grid Tiling, Extensions, Live CDP Cookie I/O & Vault Password Change`）；补丁版以 `Fix ...` 开头（如 `v2.0.1 - Fix Large Profile List Scrolling & Stale UI Cache`）。正文结构：`## 🚀 MultiProfile Browser Hub vX.Y.Z` + 一句摘要 + `### ✨ What's New`（或 `### Bug Fixes`）要点 + `### 📦 Portable Downloads`（三个 zip 各一行）+ 末尾 **`### 📜 Release History / 版本历史`**（列出当前及之前每个版本一行：版本号 + 一句话做了什么；历史来自 `git log` 与已有 GitHub Releases，不能省）。
 - **发 Release 必须有 history**：每个 release 正文都要带「版本历史」段，写清楚每一次 release 做了什么（版本号、日期、核心变更）；新版本发布时把上一版补进历史段，保证读者只看最新 release 也能看到完整演进。
+- **版本历史格式**：用 `### 📜 Release History / 版本历史` 表格或列表，每行 `vX.Y.Z (YYYY-MM-DD) — 一句话核心变更`；最新版在最上，历史从 GitHub Releases 与 `git log` 取；当前已知历史：`v2.2.0 (2026-12-21)` API 加固/反检测注入/UA 版本一致/extra_args、`v2.1.0 (2026-12-11)` 代理池/平铺/扩展/Cookies、`v2.0.1` 滚动与缓存修复、`v2.0.0` 保险库/CDP 时区/Canvas、`v1.0.0` 首发。
 
 ## 用户偏好
 
@@ -133,6 +134,66 @@
 - 对「静默失败 / 假绿 / 默认放行」零容忍：失败要显式暴露给用户，成功按产物判断。
 - 改任何一环前先追完整条调用链（前端 → 路由 → 存储/浏览器进程）。
 - 并发与长任务要谨慎：`running_processes` 与 `profiles_lock` 是共享状态，新逻辑要考虑竞态与窗口/进程清理。
+
+## 升级方向（v2.3+ 探索）
+
+基于 2026-12-22 对代码的差距核查与开源同类项目调研（Donut Browser / Clearcote / fingerprint-chromium / Moltskin / Camoufox / ovobrowser FINGERPRINT.md），按优先级排列。每条都写明现状证据、改法与验收判据。
+
+### 总览
+
+| 优先级 | 项 | 状态 | 改动面 | 验收判据 |
+|---|---|---|---|---|
+| P0 | 认证代理（内联 `user:pass@` 导致 `ERR_NO_SUPPORTED_PROXIES`） | ✅ 本分支已做 | backend.py + cdp_helper.py | 认证代理返回 `PROXY_OK` |
+| P0 | Worker 上下文 `WorkerNavigator` 泄漏宿主机参数 | ✅ 本分支已做 | cdp_helper.py | Worker 内读到伪装的 cores/lang/platform |
+| P0 | 原子写盘（profiles/settings/vault） | ✅ 本分支已做 | backend.py + vault_crypto.py | 写后无 `.tmp` 残留、JSON 合法 |
+| P0 | 损坏 `profiles.json` 被静默当空列表，下一次保存覆盖原数据 | ⬜ 待做 | backend.py `load_raw_profiles` / `save_profiles` | 解析失败时备份 `.corrupt-<ts>` + 拒绝写 + API 返回错误 |
+| P0 | `.gitattributes` 缺失，Windows 检出 `.sh`/`.command` 为 CRLF 制造 diff 噪音 | ⬜ 待做 | 新增 `.gitattributes` | `git ls-files --eol` 显示脚本 `i/lf` |
+| P1 | screen / DPR / `matchMedia` 覆盖不完整 | ⬜ 待做 | cdp_helper.py | `devicePixelRatio`、`screen.orientation`、`matchMedia('(device-width)')` 与 `screen` 一致 |
+| P1 | WebGL `getSupportedExtensions()` / `WEBGL_debug_renderer_info` 未伪装 | ⬜ 待做 | cdp_helper.py | 扩展列表与 renderer 字符串一致（不出现宿主独有扩展） |
+| P1 | AudioContext `sampleRate`/`baseLatency`/`outputLatency` 为宿主值 | ⬜ 待做 | cdp_helper.py | 三个标量与 `AudioBuffer` 长度一致 |
+| P1 | `speechSynthesis.getVoices()` / `navigator.gpu` / `document.fonts` 未覆盖 | ⬜ 待做（或引导绑定 Clearcote） | cdp_helper.py 或 README | 页面读取不暴露宿主语音/GPU/字体 |
+| P1 | Worker `Intl` 时区/locale | ✅ 已实测跟随 CDP override | — | Worker 内 `Intl.DateTimeFormat().resolvedOptions()` = Asia/Tokyo / en-US |
+| P2 | 无自动化测试 / 无 CI | ⬜ 待做 | 新增 `tests/` + `.github/workflows/test.yml` | CI 跑 py_compile + node --check + unittest 全绿 |
+| P2 | 后端重启后不追踪已启动窗口 | ⬜ 待做 | backend.py `running_processes` | 重启后 `/api/profiles` 能识别或清理旧窗口 |
+| P2 | `app_runner.py` 与 `backend.py` 各有一份 settings 默认值 | ⬜ 待做 | app_runner.py | 统一导入 `DEFAULT_SETTINGS`，不漂移 |
+| P2 | `/api/profiles` 每 3 秒轮询扫 SQLite Cookies 摘要 | ⬜ 待做 | backend.py | profile 多时延迟可接受（或加 TTL / 独立接口） |
+| P2 | Windows zip 未内置 Python 运行时（本机无 `../runtime`） | ⬜ 待做 | build_github_releases.py / release 说明 | README 与实际产物一致 |
+| P3 | 批量生成互不重复的 profile 模板 | ⬜ 可选 | backend.py + index.html | 生成 N 个后 `screen+lang+timezone+ua` 无重复 |
+| P3 | 加密备份导出（复用 vault_crypto） | ⬜ 可选 | backend.py + vault_crypto.py | 导出包无法用错误密码解开 |
+| P3 | 代理健康检查（定时测出口 IP/延迟，不自动换线） | ⬜ 可选 | scheduler + proxypool | 失败标记显示在面板 |
+| P3 | 扩展目录管理 UI（列 manifest name/version/permissions） | ⬜ 可选 | backend.py + index.html | 页面显示扩展列表 |
+| P3 | 外部内核预设（Clearcote / fingerprint-chromium 参数提示） | ⬜ 可选 | index.html | 编辑页显示推荐 `extra_args` |
+| P3 | `extra_args` 危险参数校验（禁 `--user-data-dir` 等覆盖） | ⬜ 可选 | backend.py | 拒绝覆盖核心路径的参数 |
+
+### P0 细节
+
+- **损坏 JSON 静默吞掉**（实测）：`load_raw_profiles()` 在 `profiles.json` 解析失败时 `return []`，随后任何 add/update 调 `save_profiles` 会把空列表写回，**覆盖原数据**。修法：解析失败时 `shutil.copy2` 到 `profiles.json.corrupt-<ts>`、`/api/profiles` 返回 `{"success": false, "error": "profiles.json 损坏，已备份..."}`，所有写接口拒绝；`load_raw_profiles` 增加可选 `strict` 参数。
+- **`.gitattributes`**：`*.sh text eol=lf`、`*.command text eol=lf`、`*.bat text eol=crlf`、`*.vbs binary`、`*.py text eol=lf`、`*.html text eol=lf`、`*.css text eol=lf`、`*.png binary`、`*.ico binary`、`*.json text eol=lf`。
+
+### P1 细节
+
+- **screen/DPR**：当前只 patch 了 `Screen.prototype` 的 6 个属性；`window.devicePixelRatio` 仍为宿主值（Windows 常见 1.0/1.25/1.5），`screen.orientation`、`matchMedia('(device-width: 1920px)')`、`matchMedia('(resolution: 1dppx)')` 仍返回宿主结果。修法：在注入脚本里 `defGetter(window, 'devicePixelRatio', () => cfg.dpr)`（并定义 `cfg.dpr` 从 `screen` 配置派生或固定 1），patch `ScreenOrientation.prototype` 的 `type/angle`；`matchMedia` 拦截 `(device-width|device-height|resolution|orientation)` 查询按 `cfg` 重写（或至少保证与 `screen` 不矛盾）。
+- **WebGL**：`getSupportedExtensions()` 返回宿主扩展列表（`WEBGL_debug_renderer_info` 对象常量 37445/37446 已由 `getParameter` 覆盖，但 `getExtension` 本身返回宿主对象；可在 `getExtension` 返回前把 `UNMASKED_VENDOR_WEBGL/UNMASKED_RENDERER_WEBGL` 常量映射为伪造值——通常它们就是 37445/37446 无需改，但 `getSupportedExtensions` 应裁剪宿主独有扩展或与 `webgl_vendor` 一致）。验收：`gl.getSupportedExtensions()` 不含仅宿主 GPU 才有的扩展。
+- **AudioContext 标量**：`AudioContext.prototype.sampleRate`（48000/44100）、`baseLatency`、`outputLatency` 未 patch；可加确定性覆盖，并保证与 `AudioBuffer` 长度一致（避免 `new AudioContext().sampleRate` 与 `OfflineAudioContext(1, 4410, 44100)` 矛盾）。
+- **speechSynthesis / navigator.gpu / document.fonts**：均未覆盖。完整应用层补齐成本高（需按 OS/语言生成 voices、WebGPU adapter 信息、字体白名单），若目标是强风控站点，更推荐在文档中引导绑定自带 C++ 内核的 Clearcote（`--fingerprint-*` / `--fingerprint-tls-profile`，通过每配置 `extra_args` 传入）。
+- **Worker `Intl`**：已实测 Worker 的 `Intl.DateTimeFormat().resolvedOptions()` 返回 `Asia/Tokyo` / `en-US`（与主线程一致），无需额外 patch；仅 `WorkerNavigator` 需要 patch（已做）。
+
+### P2 细节
+
+- **测试**：建议 `tests/test_cdp_helpers.py`（`chromium_brand_list`、`platform_version_for`、`parse_proxy_auth`、`build_worker_environment_script`、`build_environment_script` 可 `node --check`）与 `tests/test_backend_security.py`（`fastapi.testclient` 或隔离起服务验证鉴权/明文拦截/原子写/损坏 JSON 备份），CI 用 `.github/workflows/test.yml` 跑 `py_compile` + `node --check` + `unittest`。
+- **运行态追踪**：`running_processes` 只在内存；重启后旧 Chrome 仍在跑并占 `user-data-dir` 锁。可把 `pid/port` 写入 `data/running.json`，启动时校验 PID 存活并恢复；或启动时清理 `SingletonLock` 并提示。
+- **`app_runner` 与 `backend` 重复默认值**：`app_runner.py` 的 `load_settings()` 没有 `DEFAULT_SETTINGS`，只读 `port`/`browser_executable`；建议 `from backend import DEFAULT_SETTINGS` 或共享常量。
+- **Cookies 摘要轮询**：`get_profile_cookies_summary` 有 mtime 缓存，但 `list_profiles` 每 3 秒被前端轮询；profile 多时可加 TTL 或独立 `/api/profiles/cookies-summary`。
+- **Windows zip 运行时**：本机无 `../runtime`，Windows zip ~0.15MB 不含 Python 运行时；README 写"内置精简便携 Python 3.12"需与实际构建产物一致，或在 release 说明注明需系统 Python 3.10+。
+
+### P3 细节（功能增强，参考同类项目）
+
+- **批量生成互不重复 profile**：按 `os`+`screen`+`lang`+`timezone` 组合生成 N 个，保证不重复（当前 clone 随机但可能撞）。
+- **加密备份导出**：复用 `vault_crypto`，导出包用主密码加密；导入时要求输入密码。
+- **代理健康检查**：定时测出口 IP/延迟并在面板标记；**不做自动切换**（避免账号出口漂移）。
+- **扩展管理 UI**：扫描 `extensions_dir` 下 `manifest.json`，显示 name/version/permissions。
+- **外部内核预设**：检测 Clearcote/fingerprint-chromium 并给出推荐 `extra_args`（如 `--fingerprint=<seed> --fingerprint-platform=windows --fingerprint-tls-profile=chrome-151`）。
+- **`extra_args` 安全校验**：拒绝覆盖 `--user-data-dir` / `--remote-debugging-port` 等核心参数的 token，只放行白名单前缀（`--fingerprint*`、`--disable-*`、`--enable-*` 等）。
 
 ## 现状与已知边界
 
