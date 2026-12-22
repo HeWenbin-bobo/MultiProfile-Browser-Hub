@@ -75,6 +75,11 @@ LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 vault = LocalVault(VAULT_META_FILE)
 
+# Set when profiles.json exists but cannot be parsed as a JSON list. Once set,
+# every profile write route refuses until the user restores/removes the file,
+# and the original bytes are copied to profiles.json.corrupt-<timestamp>.
+_PROFILES_CORRUPT_ERROR: Optional[str] = None
+
 CATEGORY_DEFAULT_URLS = {
     "web": "https://example.com",
     "dev": "http://localhost:3000",
@@ -909,23 +914,50 @@ def _normalize_profile_paths(profiles: List[dict]) -> bool:
     return changed
 
 
+def _mark_profiles_corrupt(reason: str) -> None:
+    global _PROFILES_CORRUPT_ERROR
+    backup = None
+    try:
+        if PROFILES_FILE.exists():
+            backup = PROFILES_FILE.with_name(f"profiles.json.corrupt-{datetime.now().strftime('%Y%m%d%H%M%S')}")
+            shutil.copy2(PROFILES_FILE, backup)
+    except OSError:
+        backup = None
+    _PROFILES_CORRUPT_ERROR = (
+        f"profiles.json 无法解析（{reason}）。原文件已备份为 {backup.name if backup else '（备份失败）'}，"
+        "在修复或移走该文件前拒绝读写配置，以免覆盖原数据。"
+    )
+
+
+def _profiles_corrupt_error() -> Optional[dict]:
+    if _PROFILES_CORRUPT_ERROR:
+        return {"success": False, "error": _PROFILES_CORRUPT_ERROR}
+    return None
+
+
 def load_raw_profiles() -> List[dict]:
+    global _PROFILES_CORRUPT_ERROR
     if not PROFILES_FILE.exists():
         save_raw_profiles([])
         return []
     try:
         with open(PROFILES_FILE, "r", encoding="utf-8") as f:
             profiles = json.load(f)
-        if not isinstance(profiles, list):
-            return []
-        if _normalize_profile_paths(profiles):
-            save_raw_profiles(profiles)
-        return profiles
-    except Exception:
+    except Exception as e:
+        _mark_profiles_corrupt(f"JSON 解析失败: {e}")
         return []
+    if not isinstance(profiles, list):
+        _mark_profiles_corrupt("顶层不是数组")
+        return []
+    _PROFILES_CORRUPT_ERROR = None
+    if _normalize_profile_paths(profiles):
+        save_raw_profiles(profiles)
+    return profiles
 
 
 def save_raw_profiles(profiles: List[dict]):
+    if _PROFILES_CORRUPT_ERROR:
+        raise PermissionError(_PROFILES_CORRUPT_ERROR)
     cleaned = [_strip_transient_fields(p) for p in profiles]
     _write_json_atomic(PROFILES_FILE, cleaned)
 
@@ -936,6 +968,8 @@ def load_profiles() -> List[dict]:
 
 
 def save_profiles(profiles: List[dict]):
+    if _PROFILES_CORRUPT_ERROR:
+        raise PermissionError(_PROFILES_CORRUPT_ERROR)
     if vault.is_enabled() and not vault.is_unlocked():
         raise PermissionError("本地保险库已锁定，请先解锁后再保存修改")
     cleaned = [_strip_transient_fields(p) for p in profiles]
@@ -1192,6 +1226,8 @@ def get_system_status():
         "arch": platform.machine(),
         "python_version": platform.python_version(),
         "total_profiles": len(profiles),
+        "profiles_corrupt": bool(_PROFILES_CORRUPT_ERROR),
+        "profiles_corrupt_error": _PROFILES_CORRUPT_ERROR or "",
         "active_windows": active_count,
         "chrome_exe": chrome_exe,
         "chrome_available": bool(chrome_exe),
@@ -1232,6 +1268,9 @@ def get_system_diagnostics():
 # ----------------- Profile CRUD -----------------
 @app.get("/api/profiles")
 def list_profiles():
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     profiles = load_profiles()
     _refresh_process_states(profiles)
     for p in profiles:
@@ -1247,6 +1286,9 @@ def list_profiles():
 
 @app.post("/api/profiles/add")
 async def add_profile(req: ProfileItem):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     if not vault.is_enabled() and not _plaintext_secrets_allowed() and any(
@@ -1295,6 +1337,9 @@ async def add_profile(req: ProfileItem):
 
 @app.post("/api/profiles/clone")
 async def clone_profile(req: ActionRequest):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     async with profiles_lock:
@@ -1326,6 +1371,9 @@ async def clone_profile(req: ActionRequest):
 
 @app.post("/api/profiles/update")
 async def update_profile(req: ProfileItem):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     if not req.id:
@@ -1368,6 +1416,9 @@ async def update_profile(req: ProfileItem):
 
 @app.post("/api/profiles/batch-update")
 async def batch_update_profiles(req: BatchUpdateRequest):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     id_set = {str(x) for x in req.ids}
@@ -1467,6 +1518,9 @@ async def batch_delete_profiles(req: BatchActionRequest):
 
 
 async def _delete_profiles_impl(ids: List[str], purge_data: bool = False):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     id_set = set(ids)
@@ -1502,6 +1556,9 @@ async def _delete_profiles_impl(ids: List[str], purge_data: bool = False):
 
 @app.post("/api/profiles/batch-import")
 async def batch_import(req: BatchImportRequest):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     lines = [l.strip() for l in req.raw_text.splitlines() if l.strip()]
@@ -1604,6 +1661,9 @@ async def batch_import(req: BatchImportRequest):
 
 @app.post("/api/profiles/export")
 def export_profiles(req: ExportRequest):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     profiles = load_profiles()
@@ -1634,6 +1694,9 @@ def export_profiles(req: ExportRequest):
 
 @app.post("/api/profiles/import-json")
 async def import_profiles_json(req: ImportJsonRequest):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     if vault.status()["locked"]:
         return _locked_error()
     if not vault.is_enabled() and not _plaintext_secrets_allowed():
@@ -1683,6 +1746,9 @@ async def launch_browser_profile(req: ActionRequest, request: Request):
 
 
 async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
+    err = _profiles_corrupt_error()
+    if err:
+        return err
     profiles = load_profiles()
     profile = next((p for p in profiles if str(p["id"]) == str(req.id)), None)
     if not profile:
