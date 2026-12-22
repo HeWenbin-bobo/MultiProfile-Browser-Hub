@@ -1268,10 +1268,10 @@ def get_system_diagnostics():
 # ----------------- Profile CRUD -----------------
 @app.get("/api/profiles")
 def list_profiles():
+    profiles = load_profiles()
     err = _profiles_corrupt_error()
     if err:
         return err
-    profiles = load_profiles()
     _refresh_process_states(profiles)
     for p in profiles:
         pid_str = str(p["id"])
@@ -2068,6 +2068,14 @@ def update_settings(settings: dict):
         settings = {**settings, "allow_plaintext_secrets": bool(settings.get("allow_plaintext_secrets"))}
     save_settings(settings)
     return {"success": True, "settings": load_settings()}
+
+
+# Probe profiles.json at import so a corrupt file is flagged before the first
+# request (routes check _profiles_corrupt_error() before loading).
+try:
+    load_raw_profiles()
+except Exception:
+    pass
 
 
 if __name__ == "__main__":

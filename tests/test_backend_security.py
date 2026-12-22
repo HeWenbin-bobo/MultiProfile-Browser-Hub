@@ -1,0 +1,161 @@
+# -*- coding: utf-8 -*-
+"""Isolated backend smoke tests: auth, plaintext guard, corrupt profiles, atomic writes.
+
+Starts a real uvicorn subprocess in a temp copy of the app (never touches repo
+data/), then exercises the HTTP API with urllib (no httpx dependency needed).
+"""
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TOKEN = "test-token-123"
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class BackendFixture:
+    def __init__(self, corrupt_profiles=False):
+        self.work = Path(tempfile.mkdtemp(prefix="mpbh-test-"))
+        for f in ("backend.py", "cdp_helper.py", "vault_crypto.py", "app_runner.py"):
+            shutil.copy2(ROOT / f, self.work / f)
+        shutil.copytree(ROOT / "static", self.work / "static")
+        if corrupt_profiles:
+            (self.work / "data").mkdir()
+            (self.work / "data" / "profiles.json").write_text("{broken", encoding="utf-8")
+        self.port = _free_port()
+        env = os.environ.copy()
+        env["PORT"] = str(self.port)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["MPBH_API_TOKEN"] = TOKEN
+        self.proc = subprocess.Popen(
+            [sys.executable, str(self.work / "backend.py")], cwd=str(self.work), env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        self.base = f"http://127.0.0.1:{self.port}"
+        for _ in range(80):
+            try:
+                if self.request("/api/health")[0] == 200:
+                    return
+            except Exception:
+                time.sleep(0.15)
+        raise RuntimeError("backend did not start")
+
+    def request(self, path, method="GET", headers=None, data=None):
+        r = urllib.request.Request(
+            self.base + path, method=method, headers=headers or {},
+            data=(json.dumps(data).encode() if data is not None else None),
+        )
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status, resp.read().decode("utf-8", "ignore")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "ignore")
+
+    def close(self):
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=3)
+        except Exception:
+            self.proc.kill()
+        shutil.rmtree(self.work, ignore_errors=True)
+
+
+class TestBackendSecurity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fx = BackendFixture()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fx.close()
+
+    def h(self):
+        return {"X-MPBH-Token": TOKEN, "Content-Type": "application/json"}
+
+    def test_health_open_and_profiles_requires_token(self):
+        self.assertEqual(self.fx.request("/api/health")[0], 200)
+        self.assertEqual(self.fx.request("/api/profiles")[0], 401)
+        self.assertEqual(self.fx.request("/api/profiles", headers={"X-MPBH-Token": "bad"})[0], 401)
+        self.assertEqual(self.fx.request("/api/profiles", headers={"X-MPBH-Token": TOKEN})[0], 200)
+        self.assertEqual(self.fx.request("/api/profiles", headers={"Authorization": f"Bearer {TOKEN}"})[0], 200)
+
+    def test_evil_origin_and_host_blocked(self):
+        st, _ = self.fx.request("/api/profiles", headers={"Origin": "https://evil.example", "X-MPBH-Token": TOKEN})
+        self.assertEqual(st, 403)
+        st, _ = self.fx.request("/api/health", headers={"Host": "evil.example"})
+        self.assertEqual(st, 403)
+
+    def test_docs_disabled(self):
+        for p in ("/docs", "/redoc", "/openapi.json"):
+            self.assertEqual(self.fx.request(p)[0], 404, p)
+
+    def test_plaintext_secret_guard(self):
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "p", "password": "secret"})
+        self.assertFalse(json.loads(body)["success"])
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "ok"})
+        self.assertTrue(json.loads(body)["success"])
+
+    def test_vault_min_password(self):
+        st, body = self.fx.request("/api/vault/setup", "POST", self.h(), {"password": "1234567"})
+        self.assertFalse(json.loads(body)["success"])
+
+    def test_open_folder_escape_blocked(self):
+        st, body = self.fx.request("/api/open-folder?path=" + urllib.parse.quote("/etc"), "POST", self.h())
+        self.assertFalse(json.loads(body)["success"])
+
+
+class TestCorruptProfiles(unittest.TestCase):
+    def test_corrupt_profiles_refused_and_backed_up(self):
+        fx = BackendFixture(corrupt_profiles=True)
+        try:
+            st, body = fx.request("/api/profiles", headers={"X-MPBH-Token": TOKEN})
+            data = json.loads(body)
+            self.assertFalse(data["success"])
+            self.assertIn("profiles.json", data["error"])
+            backups = [p.name for p in (fx.work / "data").iterdir() if "corrupt" in p.name]
+            self.assertTrue(backups, "corrupt backup missing")
+            st, body = fx.request("/api/profiles/add", "POST",
+                                  {"X-MPBH-Token": TOKEN, "Content-Type": "application/json"}, {"name": "x"})
+            self.assertFalse(json.loads(body)["success"])
+            st, body = fx.request("/api/status", headers={"X-MPBH-Token": TOKEN})
+            self.assertTrue(json.loads(body)["profiles_corrupt"])
+        finally:
+            fx.close()
+
+
+class TestAtomicWrites(unittest.TestCase):
+    def test_no_tmp_leftovers(self):
+        fx = BackendFixture()
+        try:
+            h = {"X-MPBH-Token": TOKEN, "Content-Type": "application/json"}
+            fx.request("/api/settings/update", "POST", h, {"allow_plaintext_secrets": True})
+            fx.request("/api/profiles/add", "POST", h, {"name": "a", "password": "p"})
+            fx.request("/api/vault/setup", "POST", h, {"password": "12345678"})
+            data = fx.work / "data"
+            self.assertEqual([p.name for p in data.iterdir() if p.name.endswith(".tmp")], [])
+            for name in ("profiles.json", "settings.json", "vault.meta.json"):
+                self.assertIsInstance(json.loads((data / name).read_text(encoding="utf-8")), (list, dict), name)
+        finally:
+            fx.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

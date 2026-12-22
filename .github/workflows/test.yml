@@ -1,0 +1,38 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install deps
+        run: pip install -r requirements.txt
+      - name: Compile Python
+        run: python -m py_compile app_runner.py backend.py cdp_helper.py vault_crypto.py build_github_releases.py
+      - name: Syntax check inline JS
+        run: |
+          python - <<'PY'
+          import pathlib, re, subprocess, tempfile
+          for name in ("static/index.html", "static/test_env.html"):
+              html = pathlib.Path(name).read_text(encoding="utf-8")
+              scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+              p = pathlib.Path(tempfile.gettempdir()) / (name.split("/")[-1] + ".check.js")
+              p.write_text(scripts[-1], encoding="utf-8")
+              r = subprocess.run(["node", "--check", str(p)], capture_output=True, text=True)
+              if r.returncode != 0:
+                  raise SystemExit(f"{name}: {r.stderr}")
+          print("inline JS OK")
+          PY
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v

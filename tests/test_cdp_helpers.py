@@ -1,0 +1,100 @@
+# -*- coding: utf-8 -*-
+"""Unit tests for cdp_helper pure functions (no Chrome required)."""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import cdp_helper  # noqa: E402
+
+
+class TestChromiumBrandList(unittest.TestCase):
+    def test_major_158_matches_stock_chrome(self):
+        brands = cdp_helper.chromium_brand_list(158, "158.0.8127.108")
+        self.assertEqual([b["brand"] for b in brands], ["Chromium", "Not.A/Brand", "Google Chrome"])
+        self.assertEqual([b["version"] for b in brands], ["158", "24", "158"])
+        self.assertEqual(brands[0]["full"], "158.0.8127.108")
+
+    def test_major_131_ordering(self):
+        brands = cdp_helper.chromium_brand_list(131, "131.0.0.0")
+        self.assertEqual([b["brand"] for b in brands], ["Google Chrome", "Chromium", "Not_A Brand"])
+        self.assertEqual(brands[2]["version"], "24")
+
+    def test_major_159_ordering(self):
+        brands = cdp_helper.chromium_brand_list(159, "159.0.0.0")
+        self.assertEqual([b["brand"] for b in brands], ["Google Chrome", "Not/A)Brand", "Chromium"])
+        self.assertEqual(brands[1]["version"], "8")
+
+
+class TestPlatformVersion(unittest.TestCase):
+    def test_windows_build_mapping(self):
+        self.assertEqual(cdp_helper.platform_version_for("Windows", "26100"), "19.0.0")
+        self.assertEqual(cdp_helper.platform_version_for("Windows", "22631"), "15.0.0")
+        self.assertEqual(cdp_helper.platform_version_for("Windows", "22621"), "14.0.0")
+        self.assertEqual(cdp_helper.platform_version_for("Windows", "22000"), "13.0.0")
+        self.assertEqual(cdp_helper.platform_version_for("Windows", "19045"), "10.0.0")
+        self.assertEqual(cdp_helper.platform_version_for("Mac", ""), "15.0.0")
+
+
+class TestParseProxyAuth(unittest.TestCase):
+    def test_inline_credentials_stripped(self):
+        server, creds = cdp_helper.parse_proxy_auth("http://u1:p1@127.0.0.1:8080")
+        self.assertEqual(server, "http://127.0.0.1:8080")
+        self.assertEqual(creds, ("u1", "p1"))
+
+    def test_no_credentials(self):
+        server, creds = cdp_helper.parse_proxy_auth("socks5://10.0.0.1:1080")
+        self.assertEqual(server, "socks5://10.0.0.1:1080")
+        self.assertIsNone(creds)
+
+    def test_encoded_credentials(self):
+        server, creds = cdp_helper.parse_proxy_auth("http://u%40x:p%3A1@h:3128")
+        self.assertEqual(server, "http://h:3128")
+        self.assertEqual(creds, ("u@x", "p:1"))
+
+    def test_scheme_added(self):
+        server, creds = cdp_helper.parse_proxy_auth("u:p@127.0.0.1:8080")
+        self.assertEqual(server, "http://127.0.0.1:8080")
+        self.assertEqual(creds, ("u", "p"))
+
+
+class TestScriptsSyntax(unittest.TestCase):
+    def test_environment_scripts_are_valid_js(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        fp = {"os": "Windows", "screen": "1280x720", "lang": "en-US,en;q=0.9",
+              "webgl_vendor": "Google Inc. (NVIDIA)", "canvas_noise": True,
+              "audio_noise": True, "timezone": "Auto", "dpr": 1.25}
+        scripts = {
+            "env": cdp_helper.build_environment_script("1", fp),
+            "worker": cdp_helper.build_worker_environment_script("1", fp),
+        }
+        d = pathlib.Path(tempfile.mkdtemp())
+        try:
+            for name, src in scripts.items():
+                p = d / f"{name}.js"
+                p.write_text(src, encoding="utf-8")
+                r = subprocess.run([node, "--check", str(p)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"{name}: {r.stderr[:300]}")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_environment_script_has_expected_markers(self):
+        fp = {"os": "Windows", "screen": "1280x720", "lang": "en-US,en;q=0.9",
+              "webgl_vendor": "Google Inc. (NVIDIA)", "canvas_noise": True,
+              "audio_noise": True, "timezone": "Auto", "dpr": 1.25}
+        s = cdp_helper.build_environment_script("1", fp)
+        for marker in ("devicePixelRatio", "matchMedia", "WEBGL_debug_renderer_info",
+                       "sampleRate", "getVoices", "requestAdapter"):
+            self.assertIn(marker, s)
+
+
+if __name__ == "__main__":
+    unittest.main()
