@@ -5,18 +5,18 @@
 </p>
 
 <p align="center">
-  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.4）</strong><br/>
+  <strong>轻量、绿色便携、100% 本地离线的跨平台多配置 Chromium 浏览器隔离工作台（v2.5）</strong><br/>
   <sub>Lightweight · Portable · Local Vault Encryption · Native CDP Overrides · Windows / macOS / Linux</sub>
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/Release-v2.4.0-10b981?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/Release-v2.5.0-10b981?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-3b82f6?style=flat-square" />
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-6366f1?style=flat-square" />
   <img alt="Offline UI" src="https://img.shields.io/badge/UI-100%25%20Offline%20Zero%20CDN-0d9488?style=flat-square" />
 </p>
 
-[中文说明](#中文说明) | [v2.4 / v2.3 / v2.2 / v2.1 / v2.0 核心升级](#v24--v23--v22--v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
+[中文说明](#中文说明) | [v2.5 / v2.4 / v2.3 / v2.2 / v2.1 / v2.0 核心升级](#v25--v24--v23--v22--v21--v20-核心升级) | [架构说明与能力边界](#架构说明与能力边界诚实透明说明) | [界面预览](#界面预览) | [快速开始](#快速开始) | [English](#english)
 
 ---
 
@@ -26,21 +26,23 @@
 
 ---
 
-## v2.4 / v2.3 / v2.2 / v2.1 / v2.0 核心升级
+## v2.5 / v2.4 / v2.3 / v2.2 / v2.1 / v2.0 核心升级
 
-- **✨ v2.4.0 反检测注入加固与 Cloudflare 研究**：
-  - **关闭 JS 注入可检测痕迹**：`defGetter` 先调用原生 getter 再返回伪装值（错误 `this` 恢复抛 `TypeError: Illegal invocation`，Worker 脚本同步）；`matchMedia` 改 method-shorthand 包装（无自有 `prototype`）并返回真实 `MediaQueryList` 的 `Proxy`（保留 `instanceof`/原型/`media`/事件方法）；`devicePixelRatio` getter 改 method shorthand；WebGL `getParameter` 先做原生品牌检查、`WEBGL_debug_renderer_info` 扩展按 context `WeakMap` 缓存同一对象；`speechSynthesis.getVoices()` 改为原型 getter + `WeakMap` 数据、语音对象跨调用同一身份。
-  - **WebGL 指纹值对齐真实 Chrome**：默认 NVIDIA `vendor="Google Inc. (NVIDIA)"`、`renderer="ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"`，Intel / AMD / Apple 同样生成真实 ANGLE 格式；`MAX_VERTEX_UNIFORM_VECTORS` 改为真实值 4095；`generate_random_environment` 去掉无型号泛型选项。
-  - **外部内核预设增强**：fingerprint-chromium 预设扩展为 `--fingerprint-brand=Chrome` + 硬件并发 + `--lang` / `--accept-lang` + 可选 `--timezone` + `--disable-spoofing=canvas`（实测该内核 Canvas 伪装在本机会卡住 toDataURL/getImageData，单跑内核也复现；后端对含 `--fingerprint*` 的配置自动追加/合并）；`_validate_extra_args` 新增拦截 `--headless`（无头模式会被直接挑战）；编辑页 WebGL 下拉新增 AMD，并提示时区应与代理 IP 一致。
+- **✨ v2.5.0 反检测注入二轮加固、内核模式开关、拟人化输入与地理提示**：
+  - **原生形状二轮加固**：`navigator.languages` 跨调用同一冻结数组；WebGL2 GLSL 字符串对齐 `3.0 Chromium`；`enumerateDevices()` 返回原生 `MediaDeviceInfo`/`InputDeviceInfo` 原型实例（`getCapabilities` 仅视频设备、实例无自有属性）；`getBattery()` 返回 `BatteryManager` 实例（同实例、无自有属性）；`enumerateDevices`/`getBattery`/`requestAdapter` 等 promise 方法错误 `this` 恢复抛 `TypeError`。
   - **内核级指纹 vs CDP 注入开关**：配置新增「注入 JS 指纹脚本」复选框（`inject_js_fingerprint`，默认开启）。绑定 fingerprint-chromium / Clearcote 等自带内核级指纹的内核时取消勾选：只保留 CDP 的 UA/UA-CH、时区、语言与代理认证覆盖，不再注入页面/Worker 指纹脚本；实测内核模式（fingerprint-chromium + 预设）下 UA-CH 含 `Google Chrome`、内核 WebGL 模板生效、`/test-env` 正常。
-  - **第二轮注入加固**：`navigator.languages` 同数组；WebGL2 GLSL 字符串对齐 `3.0 Chromium`；`enumerateDevices()` 返回原生 `MediaDeviceInfo`/`InputDeviceInfo` 原型实例（`getCapabilities` 仅视频设备）；`getBattery()` 返回 `BatteryManager` 实例（无自有属性）；promise 方法错误 `this` 恢复抛 `TypeError`。
-  - **fingerprint-chromium 实测**：真实下载 v150.0.7871.186 Windows 二进制经后端启动验证，`--fingerprint-brand=Chrome` 生效（UA-CH 含 `Google Chrome`），`--fingerprint-brand-version` / `--fingerprint-platform-version` 可对齐版本；Canvas 冲突处理见上。
+  - **fingerprint-chromium 实测与 Canvas 冲突处理**：真实下载 v150.0.7871.186 Windows 二进制经后端启动验证，`--fingerprint-brand=Chrome` 生效（UA-CH 含 `Google Chrome`），`--fingerprint-brand-version` / `--fingerprint-platform-version` 可对齐版本；发现其 `--fingerprint` 的 Canvas 伪装在本机会卡住 `toDataURL`/`getImageData`（单跑内核也复现），后端 `_augment_extra_args` 对含 `--fingerprint*` 的配置自动追加/合并 `--disable-spoofing=canvas`，UI 预设也带上。
   - **`/test-env` 探针补齐**：新增品牌检查（错误 `this` 抛 `TypeError`，promise 方法按 reject）、`languages` 同数组、GLSL、voices 身份、`MediaDeviceInfo`/`InputDeviceInfo`、`BatteryManager` 形状检查，以及 `navigator.gpu.requestAdapter()` / `document.fonts` 的 INFO 边界项。
-  - **Cloudflare 反检测研究报告**：新增 `docs/research/cloudflare-antidetection-2026-12.md`（社区项目核对、检测层梳理、真实 Chrome 158 实测：rebrowser-bot-detector 20 项无红、`nowsecure.nl` 通过、`nopecha.com/demo/cloudflare` 交互式 Turnstile 未自动通过；诚实边界见报告）。
   - **行为层最小封装（可选、默认关）**：配置新增「拟人化输入」复选框（`humanize_input`，默认关闭）。开启后外部脚本调用 `POST /api/profiles/{id}/input`（`move` / `click` / `type` / `scroll`）走贝塞尔鼠标轨迹、随机停顿与逐字符打字节奏；应用自身不会自动派发任何输入事件，仅按显式 API 调用执行。实测公开 Turnstile 演示页（官方测试 key `3x…FF`）：`humanize=true` 5/5 + 3/3、`humanize=false` 5/5 + 3/3、no-click 0/1、always-block 恒拒绝——**两者通过率无差异**（测试 key 只校验是否点击与环境，不评分轨迹）；另注意后台/RDP 会话下页面 `visibilityState=hidden` 时 Turnstile 不出 token（stock Chrome 同样如此），需窗口可见或加 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion`。
   - **时区/语言与出口 IP 一致性提示**：启动配置后后台查询出口 IP 归属地（ip-api.com，可经代理）并与时区/语言比对，不一致时在列表/卡片显示黄色 ⚠️（仅提示，不自动修改）；编辑页时区旁可手动「检查时区/语言与出口 IP 是否一致」；全局设置可关闭（`geo_consistency_hint`）。
   - **bot-detector 占位检测主动触发**：运行中的配置窗口（已打开 `bot-detector.rebrowser.net`）可点 🕵 调用 `POST /api/profiles/{id}/bot-detector` 主动触发 `dummyFn` 与 `sourceUrlLeak` 两项占位检测（保持 0 红）；`mainWorldExecution`（从 CDP 主世界调用本身会触发假红）与 `exposeFunctionLeak`（需 exposeFunction）不触发。
+  - **Cloudflare 反检测研究报告**：`docs/research/cloudflare-antidetection-2026-12.md` 扩展至 §12（社区项目核对、检测层梳理、真实 Chrome 158 实测、fingerprint-chromium 实测、Turnstile 拟人化 A/B 与真实 sitekey 可行性核查）。
   - **测试**：`tests/` 增至 41 个用例（新增 WebGL 配置、反检测脚本标记、`_augment_extra_args`、`inject_js_fingerprint` 开关与持久化、拟人化输入、地理一致性、`geo_hint` 瞬态与设置往返用例）。
+- **✨ v2.4.0 反检测注入加固与 Cloudflare 研究**：
+  - **关闭 JS 注入可检测痕迹**：`defGetter` 先调用原生 getter 再返回伪装值（错误 `this` 恢复抛 `TypeError: Illegal invocation`，Worker 脚本同步）；`matchMedia` 改 method-shorthand 包装（无自有 `prototype`）并返回真实 `MediaQueryList` 的 `Proxy`（保留 `instanceof`/原型/`media`/事件方法）；`devicePixelRatio` getter 改 method shorthand；WebGL `getParameter` 先做原生品牌检查、`WEBGL_debug_renderer_info` 扩展按 context `WeakMap` 缓存同一对象；`speechSynthesis.getVoices()` 改为原型 getter + `WeakMap` 数据、语音对象跨调用同一身份。
+  - **WebGL 指纹值对齐真实 Chrome**：默认 NVIDIA `vendor="Google Inc. (NVIDIA)"`、`renderer="ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"`，Intel / AMD / Apple 同样生成真实 ANGLE 格式；`MAX_VERTEX_UNIFORM_VECTORS` 改为真实值 4095；`generate_random_environment` 去掉无型号泛型选项。
+  - **外部内核预设增强**：fingerprint-chromium 预设扩展为 `--fingerprint-brand=Chrome` + 硬件并发 + `--lang` / `--accept-lang` + 可选 `--timezone` + `--disable-spoofing=canvas`；`_validate_extra_args` 新增拦截 `--headless`（无头模式会被直接挑战）；编辑页 WebGL 下拉新增 AMD。
+  - **Cloudflare 反检测研究报告**：新增 `docs/research/cloudflare-antidetection-2026-12.md`（社区项目核对、检测层梳理、真实 Chrome 158 实测：rebrowser-bot-detector 20 项无红、`nowsecure.nl` 通过、`nopecha.com/demo/cloudflare` 交互式 Turnstile 未自动通过；诚实边界见报告）。
 - **✨ v2.3.0 可靠性、反检测面与运维增强**：
   - **认证代理修复**：`--proxy-server` 不再内联 `user:pass@`（Chromium 会 `ERR_NO_SUPPORTED_PROXIES`），凭据经 CDP `Fetch.authRequired` 应答，带账号密码的 HTTP/SOCKS5 代理可用。
   - **Worker 上下文隔离**：通过 `Target.setAutoAttach` 的 worker filter 在 Worker 启动前 patch `WorkerNavigator`（`hardwareConcurrency` / `deviceMemory` / `language` / `languages` / `platform`），修复 Worker 泄漏真实宿主机参数。
@@ -49,7 +51,7 @@
   - **重启后恢复运行态**：已启动窗口的 `pid/port` 写入 `data/running.json`，后端重启时经 PID + CDP 双校验恢复追踪，可继续关闭/平铺。
   - **批量生成 / 加密备份 / 代理健康 / 扩展扫描**：`POST /api/profiles/batch-generate` 生成互不重复环境模板；`export-encrypted` / `import-encrypted` 用备份密码加密导出/导入配置；`GET /api/proxies/health` 检测全部自定义代理出口；`GET /api/extensions/scan` 列出扩展 `manifest` 信息（限受信任扩展根目录）。
   - **外部内核预设与 `extra_args` 校验**：编辑页一键填入 Clearcote / fingerprint-chromium 预设参数；`_validate_extra_args` 拒绝覆盖 `--user-data-dir` / `--remote-debugging-port` / `--proxy-server` 等核心参数。
-  - **自动化测试与 CI**：`tests/` 用例（CDP 纯函数 + 隔离后端安全冒烟；v2.4 起共 24 个）+ `.github/workflows/test.yml`（`py_compile` + `node --check` + `unittest`）。
+  - **自动化测试与 CI**：`tests/` 用例（CDP 纯函数 + 隔离后端安全冒烟；v2.5 起共 41 个）+ `.github/workflows/test.yml`（`py_compile` + `node --check` + `unittest`）。
   - **已知外部内核边界（实测 Clearcote v0.1.0-pre.25 / Chromium 151）**：`--fingerprint` / `--fingerprint-platform` / `--fingerprint-tls-profile` 生效；但 Clearcote 不采纳 CDP `userAgentMetadata`（UA-CH 品牌只有原生 `Chromium` + GREASE，无 `Google Chrome`），`--fingerprint-timezone` / `--fingerprint-locale` 不生效（时区/语言由本项目 CDP 覆盖 + `--lang` 生效）。
 - **✨ v2.2.0 安全与版本一致性升级**：
   - **本地 API 安全加固**：移除通配 CORS；新增 Host/Origin 回环校验（防 DNS rebinding 与恶意网页跨域读取）与每次启动随机生成的 `X-MPBH-Token` / `Authorization: Bearer` 鉴权（设置页可复制 token 给外部脚本）；关闭 FastAPI 自带 `/docs`、`/redoc`、`/openapi.json`；浏览器可执行文件启动前做二进制魔数 + Chromium 资源文件校验；`/api/open-folder` 限制在应用目录内；主密码最短 8 位；**保险库未启用时默认禁止明文保存密码/2FA/代理凭据**（需设置页显式勾选「允许明文保存敏感字段」）。
@@ -101,7 +103,7 @@
 
 ## 为什么选择 MultiProfile Browser Hub？
 
-| 对比维度 | MultiProfile Browser Hub v2.4 | 传统商业多开浏览器 | 普通开源脚本 |
+| 对比维度 | MultiProfile Browser Hub v2.5 | 传统商业多开浏览器 | 普通开源脚本 |
 | :--- | :--- | :--- | :--- |
 | **安装包体积** | **Windows 完整免安装便携包仅 ~18.6 MB** | 通常 300 MB ~ 1 GB+ | 需自行装 Python / Node 及上百 MB 驱动 |
 | **隐私与数据安全** | **100% 本地离线 + 主密码加密保险库 + 明文敏感字段默认禁止 + 本地 API token 鉴权**，零云端上报 | 强制登录厂商账号，配置上传云端 | 多为明文 JSON，缺少保护 |
@@ -128,7 +130,7 @@
 
 ## 界面预览
 
-### 深邃暗夜工作台（v2.4 · 含本地加密保险库状态与一键自检入口）
+### 深邃暗夜工作台（v2.5 · 含本地加密保险库状态与一键自检入口）
 ![Workspace Dark](docs/screenshots/workspace-dark.png)
 
 ### 简约明亮主题（一键切换）
@@ -196,9 +198,10 @@ curl -H "Authorization: Bearer my-secret-token" http://127.0.0.1:9720/api/profil
 
 ## English
 
-**MultiProfile Browser Hub v2.4** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
+**MultiProfile Browser Hub v2.5** is a lightweight, portable, 100% offline, cross-platform (**Windows / macOS / Linux**) isolated Chromium workspace manager designed for web development, multi-environment QA testing, and browser session isolation.
 
-### What's New in v2.4 / v2.3 / v2.2 / v2.1 / v2.0
+### What's New in v2.5 / v2.4 / v2.3 / v2.2 / v2.1 / v2.0
+- **v2.5.0 Kernel-mode Switch, Native-Shape Round 2, Human-like Input & Geo Hints**: `inject_js_fingerprint` per-profile switch (default on; off = kernel-only mode: CDP UA/UA-CH, timezone, locale and proxy auth overrides only, no JS/Worker fingerprint scripts — for fingerprint-chromium/Clearcote); second-round native-shape fixes (`navigator.languages` identity, GLSL `3.0 Chromium` string, native `MediaDeviceInfo`/`InputDeviceInfo`/`BatteryManager` prototypes, promise methods reject wrong `this`); fingerprint-chromium v150 binary verified (`--fingerprint-brand=Chrome` adds the `Google Chrome` UA-CH brand; its canvas spoofing hangs `toDataURL`/`getImageData` on this host so `--disable-spoofing=canvas` is auto-appended/merged for `--fingerprint*` profiles); `/test-env` adds brand-check/identity probes and GPU/`document.fonts` INFO boundaries; optional human-like input (`humanize_input` + `POST /api/profiles/{id}/input`, default off; Turnstile demo with official test key: humanize vs raw both 100% — no difference, visibility is the real prerequisite); exit-IP geo consistency hints (`geo_hint`, `geo_consistency_hint`, hint only); active bot-detector placeholder trigger (`POST /api/profiles/{id}/bot-detector`); research report extended to §12 (real-sitekey A/B feasibility: no Cloudflare credentials on host, test secrets accept any non-empty token).
 - **v2.4.0 Anti-Detection Hardening & Cloudflare Research**: native-brand-check getters (wrong `this` throws `Illegal invocation` again, workers included); method-shorthand `matchMedia` returning a `MediaQueryList` `Proxy` (keeps `instanceof`/prototype/`media`/events); WebGL `getParameter` native brand check + per-context cached `WEBGL_debug_renderer_info` object; `speechSynthesis.getVoices()` prototype getters + stable voice identity; realistic WebGL values (`vendor="Google Inc. (NVIDIA)"`, `renderer="ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)"`, `MAX_VERTEX_UNIFORM_VECTORS=4095`); expanded fingerprint-chromium preset (`--fingerprint-brand=Chrome`, concurrency, `--lang`/`--accept-lang`, optional `--timezone`, `--disable-spoofing=canvas`; backend auto-appends/merges `--disable-spoofing=canvas` for `--fingerprint*` profiles because fingerprint-chromium v150 canvas spoofing hangs `toDataURL`/`getImageData` on this host even without CDP injection); per-profile `inject_js_fingerprint` switch (default on; off = kernel-only mode: CDP UA/UA-CH, timezone, locale and proxy auth overrides only, no JS/Worker fingerprint scripts — for fingerprint-chromium/Clearcote); second-round fixes (`navigator.languages` identity, GLSL `3.0 Chromium` string, native `MediaDeviceInfo`/`InputDeviceInfo`/`BatteryManager` prototypes, promise methods reject wrong `this`); verified fingerprint-chromium v150 binary (`--fingerprint-brand=Chrome` adds the `Google Chrome` UA-CH brand); `/test-env` adds brand-check/identity probes and GPU/`document.fonts` INFO boundaries; optional human-like input (`humanize_input` + `POST /api/profiles/{id}/input`, default off), exit-IP geo consistency hints (`geo_hint`, `geo_consistency_hint`, hint only), and active bot-detector placeholder trigger (`POST /api/profiles/{id}/bot-detector`); `--headless` blocked in `extra_args`; 41 unittest cases; Cloudflare anti-detection research report under `docs/research/` with honest limits (rebrowser-bot-detector 20/20 no red, `nowsecure.nl` passes, interactive Turnstile on `nopecha.com` not auto-passed).
 - **v2.3.0 Reliability, Fingerprint Surface & Operations**: authenticated proxies via CDP `Fetch.authRequired` (no inline `user:pass@`); Worker-context `WorkerNavigator` spoofing via `Target.setAutoAttach`; atomic JSON writes + corrupt `profiles.json` backup/refusal; DPR / screen orientation / `matchMedia` coherence, WebGL debug-renderer & extension consistency, AudioContext scalars, `speechSynthesis.getVoices()` and `navigator.gpu.requestAdapter()` spoofing (`document.fonts` not covered); `data/running.json` running-window restore after backend restart; batch-generate unique profiles, encrypted backup export/import, proxy health check, extensions manifest scan (restricted to trusted roots); kernel preset buttons + `extra_args` override validation; unittest cases + GitHub Actions CI. **Verified Clearcote boundary**: `--fingerprint*` / `--fingerprint-tls-profile` work, but Clearcote ignores CDP `userAgentMetadata` (native `Chromium`-only UA-CH brands) and `--fingerprint-timezone`/`--fingerprint-locale`; timezone/locale still work via our CDP overrides + `--lang`.
 - **Local API Hardening (v2.2)**: wildcard CORS removed; loopback Host/Origin validation (anti DNS-rebinding / cross-origin reads); every `/api/*` except `/api/health` requires `X-MPBH-Token` or `Authorization: Bearer` (per-launch random token, `MPBH_API_TOKEN` to pin; copy from Settings); FastAPI `/docs`, `/redoc`, `/openapi.json` disabled; executable validation checks binary magic + Chromium resource files; `/api/open-folder` restricted to the app directory; master password min length 8; plaintext secrets refused unless the vault is enabled or `allow_plaintext_secrets` is explicitly checked.

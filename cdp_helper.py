@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Lightweight pure-Python CDP (Chrome DevTools Protocol) & proxy helper (v2.4).
+"""Lightweight pure-Python CDP (Chrome DevTools Protocol) & proxy helper (v2.5).
 
 Provides:
 1. Minimal RFC-6455 WebSocket client over asyncio (zero third-party dependencies).
@@ -38,7 +38,7 @@ _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def http_get_json_local(url: str, timeout: float = 1.5) -> Optional[Any]:
     """Fetch JSON from localhost without routing through system HTTP proxy."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.4"})
+        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.5"})
         with _NO_PROXY_OPENER.open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", errors="ignore"))
     except Exception:
@@ -294,7 +294,7 @@ def _build_voices(os_type: str, primary_lang: str, langs: list) -> list:
 
 
 def build_environment_script(profile_id: str, fp: Dict[str, Any]) -> str:
-    """Build deterministic per-profile JS environment override payload (v2.4)."""
+    """Build deterministic per-profile JS environment override payload (v2.5)."""
     seed_bytes = hashlib.sha256(f"mpbh-env-{profile_id}".encode("utf-8")).digest()
     seed_int = int.from_bytes(seed_bytes[:4], "big")
 
@@ -1585,7 +1585,7 @@ def _geo_lookup_ip(ip: str) -> Optional[dict]:
         return cached[1]
     try:
         url = f"http://ip-api.com/json/{urllib.parse.quote(ip)}?fields={_GEO_FIELDS}"
-        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.4"})
+        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.5"})
         with _NO_PROXY_OPENER.open(req, timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         if not isinstance(data, dict) or data.get("status") != "success":
