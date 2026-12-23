@@ -77,6 +77,7 @@ CLEAN_SETTINGS = {
     "extensions_dir": "",
     "extra_launch_args": "",
     "allow_plaintext_secrets": False,
+    "geo_consistency_hint": True,
 }
 
 

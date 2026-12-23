@@ -189,6 +189,27 @@
             <button class="mini-btn" @click="selectedIds = []">✕</button>
           </div>
 
+          <div v-if="botDetectorResult" class="panel-card panel-pad" style="margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div style="font-size:12.5px;">
+                <strong>🕵 bot-detector 主动触发结果</strong> · {{ botDetectorResult.profileName || '' }}
+                <template v-if="botDetectorResult.success">
+                  · 共 {{ botDetectorResult.total }} 项，红 {{ botDetectorResult.red_count }} 项
+                  <span v-if="botDetectorResult.red_count === 0" style="color:#10b981;">（无红）</span>
+                  <span v-else style="color:#fb7185;">（存在红项）</span>
+                </template>
+                <span v-else style="color:#fb7185;">{{ botDetectorResult.error }}</span>
+              </div>
+              <button class="mini-btn" @click="botDetectorResult = null">✕</button>
+            </div>
+            <div v-if="botDetectorResult.success" class="alert-box" style="margin-top:8px; max-height:180px; overflow-y:auto; font-size:11.5px;">
+              <div v-for="d in (botDetectorResult.detections || []).filter(x => ['dummyFn','sourceUrlLeak','mainWorldExecution','exposeFunctionLeak'].includes(x.type))" :key="d.type" class="mono" :style="{ color: d.rating > 0 ? '#fb7185' : 'var(--text-secondary)' }">
+                {{ d.rating > 0 ? '🔴' : (d.rating === 0 ? '⚪' : '🟢') }} {{ d.type }} ({{ d.rating }}) · {{ d.note }}
+              </div>
+              <div style="margin-top:4px; color:var(--text-muted);">{{ botDetectorResult.note }}</div>
+            </div>
+          </div>
+
           <div v-if="filteredProfiles.length === 0" class="empty-state">
             <h3 style="margin:0 0 6px; font-size:15px;">暂无浏览器配置</h3>
             <p style="margin:0 0 16px; color:var(--text-secondary);">点击“新建配置”创建独立隔离的浏览器环境，每个环境拥有独立的 Cookies、本地存储与运行参数。</p>
@@ -275,6 +296,12 @@
                         <span v-if="p.environment?.timezone && p.environment.timezone !== 'Auto'"> • {{ p.environment.timezone }}</span>
                         <span v-if="p.browser_executable" style="color:var(--text-secondary);"> • {{ getBrowserShortName(p.browser_executable) }}</span>
                       </div>
+                      <div v-if="p.geo_hint && p.geo_hint.warnings && p.geo_hint.warnings.length" style="font-size:10.5px; color:#f59e0b; margin-top:3px; cursor:help;" :title="p.geo_hint.warnings.join('；') + '（出口 ' + p.geo_hint.ip + ' · ' + p.geo_hint.country + '）'">
+                        ⚠️ 时区/语言与出口 IP 不一致（{{ p.geo_hint.countryCode }} / {{ p.geo_hint.geo_timezone }}）
+                      </div>
+                      <div v-else-if="p.geo_hint && p.geo_hint.warnings && !p.geo_hint.warnings.length" style="font-size:10.5px; color:var(--text-muted); margin-top:3px;" :title="'出口 ' + p.geo_hint.ip + ' · ' + p.geo_hint.country + ' · ' + p.geo_hint.geo_timezone">
+                        ✓ 出口 IP 一致（{{ p.geo_hint.countryCode }}）
+                      </div>
                     </td>
                     <td>
                       <div style="display:flex; align-items:center; gap:6px; font-size:11.5px;">
@@ -292,6 +319,7 @@
                         <button v-if="!p.is_running" class="btn btn-sm btn-primary" @click="launchBrowser(p)" :disabled="launchingMap[p.id]">打开窗口</button>
                         <button v-else class="btn btn-sm btn-danger" @click="closeBrowser(p)">关闭窗口</button>
                         <button class="btn btn-secondary btn-icon-sm" @click="launchTestEnv(p)" title="在此独立环境中打开自检页">🧪</button>
+                        <button class="btn btn-secondary btn-icon-sm" @click="triggerBotDetector(p)" :disabled="!p.is_running || isTriggeringBotDetector" title="在运行中窗口（已打开 bot-detector.rebrowser.net）主动触发 4 项占位检测">🕵</button>
                         <button class="btn btn-secondary btn-icon-sm" @click="editProfile(p)" title="编辑">✎</button>
                         <button class="btn btn-secondary btn-icon-sm" @click="cloneProfile(p)" title="克隆">❐</button>
                         <button class="btn btn-secondary btn-icon-sm" @click="openProfileFolder(p)" title="打开沙箱目录">📂</button>
@@ -317,6 +345,9 @@
                 </div>
                 <div class="sub-url" style="margin-top:6px;">{{ p.start_url }}</div>
                 <div v-if="p._password_locked || p._twofa_secret_locked" style="font-size:11px; color:#f59e0b; margin-top:4px;">🔒 敏感凭据已加密锁定</div>
+                <div v-if="p.geo_hint && p.geo_hint.warnings && p.geo_hint.warnings.length" style="font-size:11px; color:#f59e0b; margin-top:4px;" :title="p.geo_hint.warnings.join('；') + '（出口 ' + p.geo_hint.ip + ' · ' + p.geo_hint.country + '）'">
+                  ⚠️ 时区/语言与出口 IP 不一致（{{ p.geo_hint.countryCode }} / {{ p.geo_hint.geo_timezone }}）
+                </div>
               </div>
               <div style="display:flex; justify-content:space-between; padding-top:8px; border-top:1px solid var(--border-subtle); font-size:11px;">
                 <span class="badge" :class="p.proxy_mode === 'custom' ? 'badge-custom' : 'badge-direct'">{{ p.proxy_mode === 'custom' ? '自定义代理' : '直连' }}</span>
@@ -326,6 +357,7 @@
                 <button v-if="!p.is_running" class="btn btn-sm btn-primary" style="flex:1;" @click="launchBrowser(p)">打开窗口</button>
                 <button v-else class="btn btn-sm btn-danger" style="flex:1;" @click="closeBrowser(p)">关闭窗口</button>
                 <button class="btn btn-secondary btn-icon-sm" @click="launchTestEnv(p)" title="环境自检页">🧪</button>
+                <button class="btn btn-secondary btn-icon-sm" @click="triggerBotDetector(p)" :disabled="!p.is_running || isTriggeringBotDetector" title="主动触发 bot-detector 占位检测（需已打开检测页）">🕵</button>
                 <button class="btn btn-secondary btn-icon-sm" @click="editProfile(p)" title="编辑">✎</button>
                 <button class="btn btn-secondary btn-icon-sm" @click="cloneProfile(p)" title="克隆">❐</button>
                 <button class="btn btn-secondary btn-icon-sm" @click="openProfileFolder(p)" title="打开沙箱目录">📂</button>
@@ -471,6 +503,10 @@
             <label class="alert-box" style="display:flex; align-items:center; gap:8px; cursor:pointer;">
               <input type="checkbox" class="chk" v-model="appSettings.allow_plaintext_secrets">
               <span>允许在保险库未启用时明文保存敏感字段（密码 / 2FA / 代理凭据）。默认关闭：未开启加密时上述字段的保存会被拒绝。</span>
+            </label>
+            <label class="alert-box" style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input type="checkbox" class="chk" v-model="appSettings.geo_consistency_hint">
+              <span>启动配置后检查出口 IP 归属地与时区/语言是否一致（仅黄色提示，不自动修改；会请求 ip-api.com）。</span>
             </label>
             <div style="display:flex; justify-content:flex-end; gap:8px;">
               <button class="btn btn-secondary" @click="openLogsFolder">打开日志目录</button>
@@ -665,6 +701,17 @@
                   <option v-for="tz in timezonePresets" :key="tz" :value="tz">{{ tz === 'Auto' ? 'Auto (跟随系统)' : tz }}</option>
                 </select>
                 <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">建议与代理出口 IP 所在国家/地区一致；时区、语言与 IP 地理位置矛盾会被风控综合评分注意。</div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                  <button type="button" class="btn btn-sm btn-secondary" @click="checkEditFormGeo" :disabled="isCheckingGeo">{{ isCheckingGeo ? '查询中...' : '检查时区/语言与出口 IP 是否一致' }}</button>
+                </div>
+                <div v-if="editGeoResult" class="alert-box" :class="editGeoResult.success && !editGeoResult.warnings?.length ? 'ok' : 'err'" style="margin-top:6px; font-size:11.5px;">
+                  <template v-if="!editGeoResult.success">{{ editGeoResult.error || '查询失败' }}</template>
+                  <template v-else>
+                    出口 {{ editGeoResult.ip }} · {{ editGeoResult.country }} ({{ editGeoResult.countryCode }}) · 当地时区 {{ editGeoResult.geo_timezone }}<br>
+                    <span v-if="!editGeoResult.warnings || !editGeoResult.warnings.length">时区/语言与出口 IP 一致（仅提示，不自动修改）</span>
+                    <span v-for="(w, wi) in (editGeoResult.warnings || [])" :key="wi">⚠️ {{ w }}<br></span>
+                  </template>
+                </div>
               </div>
               <div>
                 <label class="field-label">独立浏览器内核（可选 · 区分引擎/TLS）</label>
@@ -700,6 +747,11 @@
               <input type="checkbox" class="chk" style="margin-top:2px;" v-model="editForm.inject_js_fingerprint">
               <span><strong>注入 JS 指纹脚本（Canvas / WebGL / Audio / MediaDevices / voices 等）</strong><br>
               <span style="font-size:11px; color:var(--text-secondary);">默认开启。绑定 fingerprint-chromium / Clearcote 等自带内核级指纹的内核时取消勾选：只保留 CDP 的 UA/UA-CH、时区、语言与代理认证覆盖，不再注入 JS 指纹脚本，避免两层伪装叠加/冲突。注意：fingerprint-chromium 的 Canvas 伪装本身在部分机器上会卡住 toDataURL/getImageData（无解，见预设说明），取消勾选也不会恢复其 Canvas 伪装（后端仍会自动加 <code>--disable-spoofing=canvas</code>）。</span></span>
+            </label>
+            <label class="alert-box" style="display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
+              <input type="checkbox" class="chk" style="margin-top:2px;" v-model="editForm.humanize_input">
+              <span><strong>拟人化输入（默认关闭）</strong><br>
+              <span style="font-size:11px; color:var(--text-secondary);">开启后，外部脚本调用 <code>POST /api/profiles/{id}/input</code>（move / click / type / scroll）时使用贝塞尔鼠标轨迹、随机停顿与打字节奏；本应用不会自动派发任何输入事件，仅按显式 API 调用执行。</span></span>
             </label>
           </template>
         </div>
@@ -914,7 +966,7 @@
         const modalTotpPreview = reactive({ code: '', remaining: 0 });
         const editForm = reactive({
           id: null, name: '', group: '默认', category: 'web', start_url: 'https://example.com',
-          username: '', password: '', twofa_secret: '', proxy_mode: 'direct', proxy_server: '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', inject_js_fingerprint: true, notes: '',
+          username: '', password: '', twofa_secret: '', proxy_mode: 'direct', proxy_server: '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', inject_js_fingerprint: true, humanize_input: false, notes: '',
           environment: { os: 'Windows', ua: '', screen: '1920x1080', lang: 'en-US,en;q=0.9', timezone: 'Auto', webgl_vendor: 'Google Inc. (NVIDIA)', canvas_noise: true, audio_noise: true, webrtc: 'disable_non_proxied_udp' }
         });
 
@@ -938,16 +990,20 @@
         const extensionsScanned = ref(false);
         const isCheckingProxy = ref(false);
         const proxyHealthResults = ref([]);
+        const isTriggeringBotDetector = ref(false);
+        const botDetectorResult = ref(null);
         const totpSearch = ref('');
 
         const appSettings = reactive({
           default_proxy_mode: 'direct', default_proxy_server: '', auto_stagger_delay_ms: 1200,
-          default_landing_page: 'https://example.com', theme: 'dark', browser_executable: '', extensions_dir: '', extra_launch_args: '', allow_plaintext_secrets: false
+          default_landing_page: 'https://example.com', theme: 'dark', browser_executable: '', extensions_dir: '', extra_launch_args: '', allow_plaintext_secrets: false, geo_consistency_hint: true
         });
 
         const isBatchLaunching = ref(false);
         const isTestingProxy = ref(false);
         const proxyTestResult = ref(null);
+        const isCheckingGeo = ref(false);
+        const editGeoResult = ref(null);
         const toasts = ref([]);
         const confirmState = reactive({ show: false, title: '', message: '', showPurgeOption: false, purgeData: false, onConfirm: null });
 
@@ -1127,10 +1183,11 @@
         const openCreateModal = () => {
           const hostOs = defaultHostOs();
           proxyTestResult.value = null;
+          editGeoResult.value = null;
           Object.assign(editForm, {
             id: null, name: `Profile-${Date.now().toString().slice(-4)}`, group: '默认', category: 'web',
             start_url: appSettings.default_landing_page || 'https://example.com', username: '', password: '', twofa_secret: '',
-            proxy_mode: appSettings.default_proxy_mode || 'direct', proxy_server: appSettings.default_proxy_server || '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', inject_js_fingerprint: true, notes: '',
+            proxy_mode: appSettings.default_proxy_mode || 'direct', proxy_server: appSettings.default_proxy_server || '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', inject_js_fingerprint: true, humanize_input: false, notes: '',
             environment: {
               os: hostOs,
               ua: buildUaForOs(hostOs),
@@ -1144,12 +1201,13 @@
         const editProfile = (p) => {
           if (vaultInfo.locked) return openVaultModal('unlock');
           proxyTestResult.value = null;
+          editGeoResult.value = null;
           const envCopy = p.environment ? JSON.parse(JSON.stringify(p.environment)) : { os: defaultHostOs(), ua: '', screen: '1920x1080', lang: 'en-US,en;q=0.9', timezone: 'Auto', webgl_vendor: 'Google Inc. (NVIDIA)', canvas_noise: true, audio_noise: true, webrtc: 'disable_non_proxied_udp' };
           if (!envCopy.timezone) envCopy.timezone = 'Auto';
           Object.assign(editForm, {
             id: p.id, name: p.name, group: p.group || '默认', category: p.category || 'web', start_url: p.start_url || 'https://example.com',
             username: p.username || '', password: p.password || '', twofa_secret: p.twofa_secret || '',
-            proxy_mode: p.proxy_mode || 'direct', proxy_server: p.proxy_server || '', browser_executable: p.browser_executable || '', extensions_dir: p.extensions_dir || '', extra_urls: p.extra_urls || '', extra_args: p.extra_args || '', inject_js_fingerprint: p.inject_js_fingerprint !== false, notes: p.notes || '',
+            proxy_mode: p.proxy_mode || 'direct', proxy_server: p.proxy_server || '', browser_executable: p.browser_executable || '', extensions_dir: p.extensions_dir || '', extra_urls: p.extra_urls || '', extra_args: p.extra_args || '', inject_js_fingerprint: p.inject_js_fingerprint !== false, humanize_input: p.humanize_input === true, notes: p.notes || '',
             environment: envCopy
           });
           editTab.value = 'basic'; showEditModal.value = true; previewEditTotp();
@@ -1360,6 +1418,15 @@
             if (!data.success) showToast(data.error || '检测失败', 'error');
           } finally { isCheckingProxy.value = false; }
         };
+        const triggerBotDetector = async (p) => {
+          isTriggeringBotDetector.value = true; botDetectorResult.value = null;
+          try {
+            const data = await (await fetch(`/api/profiles/${encodeURIComponent(p.id)}/bot-detector`, { method: 'POST' })).json();
+            botDetectorResult.value = { ...data, profileName: p.name };
+            if (!data.success) showToast(data.error || '触发失败', 'error', 4000);
+          } catch (e) { botDetectorResult.value = { success: false, error: String(e), profileName: p.name }; }
+          finally { isTriggeringBotDetector.value = false; }
+        };
         const applyKernelPreset = (kind) => {
           const id = editForm.id || 'new';
           const os = editForm.environment?.os === 'Mac' ? 'macos' : 'windows';
@@ -1402,6 +1469,16 @@
             proxyPlaygroundRes.value = data.success ? { success: true, message: `连接成功！出口 IP: ${data.ip}，延迟: ${data.latency_ms}ms` } : { success: false, message: data.error };
           } finally { isTestingProxy.value = false; }
         };
+        const checkEditFormGeo = async () => {
+          isCheckingGeo.value = true; editGeoResult.value = null;
+          try {
+            const proxy = editForm.proxy_mode === 'custom' ? (editForm.proxy_server || '') : '';
+            const data = await (await fetch('/api/geo/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ proxy_server: proxy, lang: editForm.environment?.lang || '', timezone: editForm.environment?.timezone || 'Auto' }) })).json();
+            editGeoResult.value = data;
+            if (!data.success) showToast(data.error || '出口 IP 归属地查询失败', 'error');
+          } catch (e) { editGeoResult.value = { success: false, error: String(e) }; }
+          finally { isCheckingGeo.value = false; }
+        };
         const saveAppSettings = async () => {
           const data = await (await fetch('/api/settings/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(appSettings) })).json();
           if (data.success) { applyTheme(appSettings.theme); await fetchStatus(); showToast('设置已保存'); }
@@ -1439,8 +1516,10 @@
           batchLaunchSelected, batchCloseSelected, batchDeleteSelected, openBatchEditModal, submitBatchEdit, onBatchFileSelected, submitBatchImport,
           runExport, openExportWithSelected, downloadExportFile, onImportBackupFile, copyText, openProfilesFolder, openProfileFolder, openLogsFolder,
           testCurrentProxy, testPlaygroundProxy, loadDiagnostics, saveAppSettings, formatTotp, getCatClass, API_TOKEN,
+          isCheckingGeo, editGeoResult, checkEditFormGeo,
           genCount, isGenerating, encBackupPassword, isScanningExt, extensionsResult, extensionsScanned, isCheckingProxy, proxyHealthResults,
-          runBatchGenerate, exportEncrypted, onImportEncryptedFile, scanExtensions, checkProxyHealth, applyKernelPreset
+          runBatchGenerate, exportEncrypted, onImportEncryptedFile, scanExtensions, checkProxyHealth, applyKernelPreset,
+          isTriggeringBotDetector, botDetectorResult, triggerBotDetector
         };
       }
     }).mount('#app');

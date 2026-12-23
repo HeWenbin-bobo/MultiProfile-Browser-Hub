@@ -177,6 +177,47 @@ class TestBackendSecurity(unittest.TestCase):
         listed = next(p for p in json.loads(body)["profiles"] if str(p["id"]) == pid)
         self.assertTrue(listed["inject_js_fingerprint"])
 
+    def test_humanize_input_default_false_and_persists(self):
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "h-default"})
+        data = json.loads(body)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["profile"]["humanize_input"])
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "h-on", "humanize_input": True})
+        data = json.loads(body)
+        self.assertTrue(data["profile"]["humanize_input"])
+        pid = str(data["profile"]["id"])
+        st, body = self.fx.request("/api/profiles", headers={"X-MPBH-Token": TOKEN})
+        listed = next(p for p in json.loads(body)["profiles"] if str(p["id"]) == pid)
+        self.assertTrue(listed["humanize_input"])
+
+    def test_human_input_requires_running_window(self):
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "h-run", "humanize_input": True})
+        pid = str(json.loads(body)["profile"]["id"])
+        st, body = self.fx.request(f"/api/profiles/{pid}/input", "POST", self.h(), {"action": "click", "x": 10, "y": 10})
+        data = json.loads(body)
+        self.assertFalse(data["success"])
+        self.assertIn("启动", data["error"])
+
+    def test_geo_hint_never_persisted(self):
+        # geo_hint is a transient field; it must not be written into profiles.json
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "geo-t", "timezone": "Asia/Tokyo"})
+        self.assertTrue(json.loads(body)["success"])
+        data = self.fx.work / "data" / "profiles.json"
+        for p in json.loads(data.read_text(encoding="utf-8")):
+            self.assertNotIn("geo_hint", p)
+
+    def test_geo_consistency_hint_setting_roundtrip(self):
+        st, body = self.fx.request("/api/settings/update", "POST", self.h(), {"geo_consistency_hint": False})
+        data = json.loads(body)
+        self.assertTrue(data["success"])
+        self.assertFalse(data["settings"]["geo_consistency_hint"])
+        st, body = self.fx.request("/api/settings/update", "POST", self.h(), {"geo_consistency_hint": True})
+        self.assertTrue(json.loads(body)["settings"]["geo_consistency_hint"])
+
+    def test_geo_check_route_rejects_unknown_profile(self):
+        st, body = self.fx.request("/api/profiles/99999/geo-check", "POST", self.h())
+        self.assertFalse(json.loads(body)["success"])
+
 
 class TestCorruptProfiles(unittest.TestCase):
     def test_corrupt_profiles_refused_and_backed_up(self):

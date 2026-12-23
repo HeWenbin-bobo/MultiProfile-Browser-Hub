@@ -248,3 +248,34 @@
 - 时区/语言与出口 IP 一致性校验：未新增联网查 IP 的接口；UI 已提示「时区应与代理 IP 所在国家/地区一致」，`/api/proxies/health` 仍只返回出口 IP 与延迟（不自动改配置）。
 - rebrowser-bot-detector 的 4 项占位（`dummyFn`/`sourceUrlLeak`/`mainWorldExecution`/`exposeFunctionLeak`）需从自动化脚本主动调用，本项目无自动化调用通道，未主动触发；检测页已确认 20 项无红。
 - `navigator.gpu.requestAdapter()` 仍返回 null、`document.fonts`/插件列表等内核级差异仍在（已在 `/test-env` 标 INFO）。
+
+## 10. 第四轮：补齐评审剩余项（2026-12-23，`feat/antidetect-v24x`）
+
+把上一轮评审中「未做」的四项全部落地（仍不升版本号，仍 2.4.0）：
+
+### 10.1 行为层最小封装（可选、默认关）
+
+- `cdp_helper.py`：`human_mouse_path`（三次贝塞尔 + 随机控制点 + 长距离偶尔过冲回正）、`human_mouse_move` / `human_click`（随机停顿 + 按下/抬起）、`human_type`（逐字符 keyDown/keyUp，随机 35–110ms + 偶发思考停顿）、`human_scroll`（分段滚轮 tick）、`human_action_via_cdp(port, action, params, humanize)`（对运行中窗口第一个 page target 执行；`humanize=False` 走单次原生 CDP 事件）。
+- `backend.py`：profile 字段 `humanize_input`（默认 `false`，add/update 落盘，编辑页「拟人化输入」复选框）；`POST /api/profiles/{id}/input`（`action` = `move|click|type|scroll`，`humanize` 未传时取 profile 设置；窗口未运行/已退出返回明确错误）。应用自身**不会**自动派发任何输入事件，只有显式 API 调用才触发。
+- 实测（隔离后端 + 真实 Chrome 158 + `/test-env` 窗口）：`move`（贝塞尔 10 步）、`click`、`scroll`（3 tick）、`type`（2 字符）均 `success=true`；`humanize=false` 走单步；未启动窗口调用返回「请先启动该浏览器窗口」。
+
+### 10.2 时区/语言与出口 IP 一致性提示（只提示不自动改）
+
+- `cdp_helper.py`：`fetch_exit_geo(proxy_server)`（直连或经代理取出口 IP，再查 ip-api.com `country/countryCode/timezone`，10 分钟缓存、`ProxyHandler({})` 直连本地）、`check_locale_geo_consistency(lang, timezone, geo)`（时区 `Auto` 跳过时区项；国家→常用语言保守映射，未知国家跳过语言项；只产出 `warnings` 列表）。
+- `backend.py`：`POST /api/geo/check`（编辑页按当前表单值做无状态检查）、`POST /api/profiles/{id}/geo-check`（对已保存配置检查）、启动成功后后台线程写入 `_GEO_HINT_CACHE`（10 分钟 TTL），`/api/profiles` 附带瞬态字段 `geo_hint`（已加入 `TRANSIENT_PROFILE_KEYS`，不落盘）；全局设置新增 `geo_consistency_hint`（默认 `true`，`DEFAULT_SETTINGS` + `CLEAN_SETTINGS` + 设置页复选框）。
+- `static/index.html`：编辑页时区旁新增「检查时区/语言与出口 IP 是否一致」按钮与结果框；列表/卡片视图在环境参数列显示黄色 ⚠️ 或灰色 ✓；设置页新增开关复选框。
+- 实测：`/api/geo/check`（en-US + Asia/Tokyo）返回 2 条 warnings（出口 112.91.153.82 / CN / Asia/Shanghai）；zh-CN + Asia/Shanghai 无 warning；启动 profile 后 `/api/profiles` 的 `geo_hint` 自动出现；`profiles.json` 不含 `geo_hint`。
+
+### 10.3 rebrowser-bot-detector 占位检测主动触发
+
+- `cdp_helper.py`：`trigger_bot_detector_checks(port)`（仅当页面 origin 为 `bot-detector.rebrowser.net` 才执行）：主动调用 `window.dummyFn()` 与 `document.getElementById('detections-json')`（触发 `dummyFn`、`sourceUrlLeak`），等待后返回全部检测项与红项。
+- 实测结论：`dummyFn` / `sourceUrlLeak` 触发后均为绿（-1）；`mainWorldExecution` **从 CDP 在主世界调用 `getElementsByClassName` 本身就会触发钩子并报红（rating 1）**——这是探针的预期语义（页面主世界被外部脚本调用），不是应用缺陷，因此不主动触发；`exposeFunctionLeak` 需 `page.exposeFunction` / `Runtime.addBinding`，本应用不使用，也不触发。最终结果：20 项无红。
+- `backend.py`：`POST /api/profiles/{id}/bot-detector`（要求窗口运行中）；`static/index.html`：列表/卡片操作栏 🕵 按钮 + 结果面板（仅列出 4 个占位项与说明）。
+
+### 10.4 边界项复核
+
+- `/test-env` 已把 `navigator.gpu.requestAdapter()` 返回 null 与 `document.fonts` size 标为 INFO 边界项（第 9 节已加）；本机真实 Chrome 158 原生 `requestAdapter()` 返回 adapter（vendor nvidia/blackwell），`document.fonts.size=0`（无扩展字体）。这两项继续由内核级方案（fingerprint-chromium / Clearcote 等）或接受边界处理，不再叠 JS 伪造。
+
+### 10.5 测试
+
+- `tests/test_cdp_helpers.py` 新增 `TestHumanInputHelpers`（3）与 `TestGeoConsistency`（4）；`tests/test_backend_security.py` 新增 `humanize_input` 默认/持久化、未启动窗口拒绝、`geo_hint` 不落盘、`geo_consistency_hint` 设置往返、未知 profile geo-check 拒绝（5）；共 41 用例。

@@ -20,14 +20,16 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import os
+import random
 import re
 import socket
 import struct
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -1557,3 +1559,333 @@ def test_proxy_connectivity(proxy_server: str) -> dict:
             }
     except Exception as e:
         return {"success": False, "error": f"代理无法连通: {str(e)}"}
+
+
+# ----------------- Geo consistency (hint only) -----------------
+_GEO_CACHE: Dict[str, Tuple[float, dict]] = {}
+_GEO_TTL = 600.0
+_GEO_FIELDS = "status,country,countryCode,timezone,query"
+
+# Expected primary language prefix per country code (conservative; unknown -> None).
+_COUNTRY_LANGS = {
+    "CN": {"zh"}, "TW": {"zh"}, "HK": {"zh"}, "MO": {"zh"},
+    "JP": {"ja"}, "KR": {"ko"},
+    "US": {"en"}, "GB": {"en"}, "AU": {"en"}, "CA": {"en"}, "NZ": {"en"}, "IE": {"en"}, "SG": {"en"}, "IN": {"en"},
+    "DE": {"de"}, "AT": {"de"}, "CH": {"de", "fr", "it"},
+    "FR": {"fr"}, "BE": {"fr", "nl"}, "ES": {"es"}, "MX": {"es"}, "AR": {"es"},
+    "IT": {"it"}, "RU": {"ru"}, "BR": {"pt"}, "PT": {"pt"}, "NL": {"nl"}, "SE": {"sv"},
+}
+
+
+def _geo_lookup_ip(ip: str) -> Optional[dict]:
+    """Query ip-api.com for a specific IP (direct, bypassing system proxy)."""
+    now = time.time()
+    cached = _GEO_CACHE.get(ip)
+    if cached and now - cached[0] < _GEO_TTL:
+        return cached[1]
+    try:
+        url = f"http://ip-api.com/json/{urllib.parse.quote(ip)}?fields={_GEO_FIELDS}"
+        req = urllib.request.Request(url, headers={"User-Agent": "MultiProfile-Browser-Hub/2.4"})
+        with _NO_PROXY_OPENER.open(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if not isinstance(data, dict) or data.get("status") != "success":
+            return None
+        geo = {
+            "ip": data.get("query") or ip,
+            "country": data.get("country") or "",
+            "countryCode": (data.get("countryCode") or "").upper(),
+            "timezone": data.get("timezone") or "",
+        }
+        _GEO_CACHE[ip] = (now, geo)
+        return geo
+    except Exception:
+        return None
+
+
+def fetch_exit_geo(proxy_server: str = "") -> dict:
+    """Resolve the exit IP (via proxy when configured, else direct) and its geo info."""
+    proxy = (proxy_server or "").strip()
+    if proxy:
+        conn = test_proxy_connectivity(proxy)
+        if not conn.get("success"):
+            return {"success": False, "error": conn.get("error") or "代理无法连通"}
+        ip = conn.get("ip") or ""
+    else:
+        geo = _geo_lookup_ip("")  # ip-api with empty query = caller's IP
+        if not geo:
+            return {"success": False, "error": "无法查询出口 IP 归属地"}
+        return {"success": True, **geo, "proxy": ""}
+    if not ip:
+        return {"success": False, "error": "未能获取出口 IP"}
+    geo = _geo_lookup_ip(ip)
+    if not geo:
+        return {"success": False, "error": "无法查询出口 IP 归属地", "ip": ip}
+    return {"success": True, **geo, "proxy": proxy}
+
+
+def check_locale_geo_consistency(profile_lang: str, profile_timezone: str, geo: dict) -> dict:
+    """Compare a profile's timezone/language with the exit IP geo. Hint only, never mutates."""
+    warnings: List[str] = []
+    tz = (profile_timezone or "").strip()
+    geo_tz = (geo.get("timezone") or "").strip()
+    tz_match: Optional[bool] = None
+    if tz and tz.lower() != "auto" and geo_tz:
+        tz_match = tz == geo_tz
+        if not tz_match:
+            warnings.append(f"时区 {tz} 与出口 IP 归属地时区 {geo_tz} 不一致")
+    primary_display = (profile_lang or "").split(",")[0].split(";")[0].strip()
+    primary = primary_display.lower()
+    prefix = primary.split("-")[0] if primary else ""
+    expected = _COUNTRY_LANGS.get((geo.get("countryCode") or "").upper())
+    lang_match: Optional[bool] = None
+    if prefix and expected:
+        lang_match = prefix in expected
+        if not lang_match:
+            warnings.append(f"语言 {primary_display} 与出口 IP 国家 {geo.get('countryCode')} 常用语言不一致")
+    return {
+        "success": True,
+        "ip": geo.get("ip", ""),
+        "country": geo.get("country", ""),
+        "countryCode": geo.get("countryCode", ""),
+        "geo_timezone": geo_tz,
+        "profile_timezone": tz or "Auto",
+        "timezone_match": tz_match,
+        "profile_lang": primary_display,
+        "lang_match": lang_match,
+        "warnings": warnings,
+    }
+
+
+# ----------------- Human-like input (thin optional wrapper) -----------------
+def _ease_in_out(t: float) -> float:
+    return t * t * (3.0 - 2.0 * t)
+
+
+def human_mouse_path(x0: float, y0: float, x1: float, y1: float, rng: Optional[random.Random] = None) -> List[Tuple[float, float]]:
+    """Cubic Bezier mouse path with random control points and a slight overshoot on long moves."""
+    rng = rng or random.Random()
+    dx, dy = x1 - x0, y1 - y0
+    dist = math.hypot(dx, dy)
+    if dist < 2:
+        return [(x1, y1)]
+    # perpendicular offset for control points
+    nx, ny = -dy / dist, dx / dist
+    bend1 = rng.uniform(-0.18, 0.18) * dist
+    bend2 = rng.uniform(-0.18, 0.18) * dist
+    c1x, c1y = x0 + dx * 0.3 + nx * bend1, y0 + dy * 0.3 + ny * bend1
+    c2x, c2y = x0 + dx * 0.7 + nx * bend2, y0 + dy * 0.7 + ny * bend2
+    steps = max(8, min(60, int(dist / 18) + rng.randint(4, 10)))
+    pts: List[Tuple[float, float]] = []
+    for i in range(1, steps + 1):
+        t = _ease_in_out(i / steps)
+        mt = 1 - t
+        x = mt**3 * x0 + 3 * mt**2 * t * c1x + 3 * mt * t**2 * c2x + t**3 * x1
+        y = mt**3 * y0 + 3 * mt**2 * t * c1y + 3 * mt * t**2 * c2y + t**3 * y1
+        pts.append((round(x, 1), round(y, 1)))
+    if dist > 220 and rng.random() < 0.5:
+        # small overshoot then settle back
+        ox, oy = x1 + dx / dist * rng.uniform(3, 9), y1 + dy / dist * rng.uniform(3, 9)
+        pts.append((round(ox, 1), round(oy, 1)))
+        pts.append((round(x1, 1), round(y1, 1)))
+    return pts
+
+
+async def human_mouse_move(client, session_id: str, x0: float, y0: float, x1: float, y1: float,
+                           rng: Optional[random.Random] = None, button: str = "none") -> int:
+    """Dispatch a human-like mouse move via CDP Input.dispatchMouseEvent. Returns number of steps."""
+    rng = rng or random.Random()
+    pts = human_mouse_path(x0, y0, x1, y1, rng)
+    for px, py in pts:
+        await client.call("Input.dispatchMouseEvent", {
+            "type": "mouseMoved", "x": px, "y": py, "button": button, "buttons": 0,
+        }, session_id=session_id, timeout=5.0)
+        await asyncio.sleep(rng.uniform(0.004, 0.018))
+    return len(pts)
+
+
+async def human_click(client, session_id: str, x: float, y: float,
+                      x0: Optional[float] = None, y0: Optional[float] = None,
+                      rng: Optional[random.Random] = None) -> None:
+    """Move from (x0,y0) (or nearby random point) to (x,y), pause, press and release."""
+    rng = rng or random.Random()
+    if x0 is None or y0 is None:
+        x0, y0 = x + rng.uniform(-120, 120), y + rng.uniform(-80, 80)
+    await human_mouse_move(client, session_id, x0, y0, x, y, rng)
+    await asyncio.sleep(rng.uniform(0.06, 0.22))
+    await client.call("Input.dispatchMouseEvent", {
+        "type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1,
+    }, session_id=session_id, timeout=5.0)
+    await asyncio.sleep(rng.uniform(0.04, 0.12))
+    await client.call("Input.dispatchMouseEvent", {
+        "type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1,
+    }, session_id=session_id, timeout=5.0)
+
+
+async def human_type(client, session_id: str, text: str, rng: Optional[random.Random] = None) -> int:
+    """Type text with per-character keyDown/keyUp and human-ish delays. Returns characters sent."""
+    rng = rng or random.Random()
+    sent = 0
+    for ch in text or "":
+        if ch == "\n":
+            key, code, vk = "Enter", "Enter", 13
+            text_val = "\r"
+        else:
+            key, code, vk = ch, "", 0
+            text_val = ch
+        params = {"type": "keyDown", "key": key, "text": text_val, "unmodifiedText": text_val}
+        if code:
+            params["code"] = code
+        if vk:
+            params["windowsVirtualKeyCode"] = vk
+        await client.call("Input.dispatchKeyEvent", params, session_id=session_id, timeout=5.0)
+        await asyncio.sleep(rng.uniform(0.035, 0.11))
+        await client.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": key, "code": code} if code else {"type": "keyUp", "key": key}, session_id=session_id, timeout=5.0)
+        await asyncio.sleep(rng.uniform(0.03, 0.13))
+        if rng.random() < 0.08:
+            await asyncio.sleep(rng.uniform(0.15, 0.45))  # occasional thinking pause
+        sent += 1
+    return sent
+
+
+async def human_scroll(client, session_id: str, x: float, y: float, delta_y: float,
+                       rng: Optional[random.Random] = None) -> int:
+    """Scroll by delta_y in several wheel ticks with human-ish pauses. Returns tick count."""
+    rng = rng or random.Random()
+    total = float(delta_y or 0)
+    if abs(total) < 1:
+        return 0
+    ticks = max(3, min(14, int(abs(total) / 90) + rng.randint(1, 3)))
+    remaining = total
+    for i in range(ticks):
+        part = remaining if i == ticks - 1 else round(total / ticks * rng.uniform(0.75, 1.25), 1)
+        remaining -= part
+        await client.call("Input.dispatchMouseEvent", {
+            "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": part,
+        }, session_id=session_id, timeout=5.0)
+        await asyncio.sleep(rng.uniform(0.035, 0.12))
+    return ticks
+
+
+def _find_page_ws_url(port: int) -> Optional[str]:
+    """Return the webSocketDebuggerUrl of the first page target on a local CDP port."""
+    targets = http_get_json_local(f"http://127.0.0.1:{port}/json", 1.0)
+    if not isinstance(targets, list):
+        return None
+    for t in targets:
+        if isinstance(t, dict) and t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+            return t["webSocketDebuggerUrl"]
+    return None
+
+
+async def human_action_via_cdp(port: int, action: str, params: Optional[dict] = None,
+                               humanize: bool = True, timeout: float = 8.0) -> dict:
+    """Perform one thin, optional input action on the first page target of a running profile.
+
+    action: move (x,y[,x0,y0]) | click (x,y[,x0,y0]) | type (text) | scroll (x,y,delta_y)
+    humanize=False sends a single native CDP input event; True uses the human-like helpers.
+    """
+    params = params or {}
+    ws_url = await asyncio.to_thread(_find_page_ws_url, port)
+    if not ws_url:
+        return {"success": False, "error": "未找到运行中的页面 target（CDP /json 不可达）"}
+    client = AsyncCDPClient(ws_url)
+    rng = random.Random()
+    try:
+        await client.connect(timeout=min(timeout, 4.0))
+        if action == "move":
+            x, y = float(params.get("x") or 0), float(params.get("y") or 0)
+            x0, y0 = params.get("x0"), params.get("y0")
+            if x0 is None or y0 is None:
+                x0, y0 = x + rng.uniform(-60, 60), y + rng.uniform(-40, 40)
+            if humanize:
+                steps = await human_mouse_move(client, None, float(x0), float(y0), x, y, rng)
+            else:
+                await client.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0}, timeout=5.0)
+                steps = 1
+            return {"success": True, "action": action, "humanize": bool(humanize), "steps": steps, "x": x, "y": y}
+        if action == "click":
+            x, y = float(params.get("x") or 0), float(params.get("y") or 0)
+            x0, y0 = params.get("x0"), params.get("y0")
+            if humanize:
+                await human_click(client, None, x, y, float(x0) if x0 is not None else None, float(y0) if y0 is not None else None, rng)
+            else:
+                await client.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1}, timeout=5.0)
+                await client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1}, timeout=5.0)
+            return {"success": True, "action": action, "humanize": bool(humanize), "x": x, "y": y}
+        if action == "type":
+            text = str(params.get("text") or "")
+            if humanize:
+                n = await human_type(client, None, text, rng)
+            else:
+                await client.call("Input.insertText", {"text": text}, timeout=5.0)
+                n = len(text)
+            return {"success": True, "action": action, "humanize": bool(humanize), "chars": n}
+        if action == "scroll":
+            x, y = float(params.get("x") or 0), float(params.get("y") or 0)
+            delta_y = float(params.get("delta_y") or 0)
+            if humanize:
+                ticks = await human_scroll(client, None, x, y, delta_y, rng)
+            else:
+                await client.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": delta_y}, timeout=5.0)
+                ticks = 1
+            return {"success": True, "action": action, "humanize": bool(humanize), "ticks": ticks, "delta_y": delta_y}
+        return {"success": False, "error": f"未知 action: {action}（支持 move / click / type / scroll）"}
+    except Exception as e:
+        return {"success": False, "error": f"输入操作失败: {e}"}
+    finally:
+        await client.close()
+
+
+async def trigger_bot_detector_checks(port: int, timeout: float = 12.0) -> dict:
+    """Actively trigger the harmless placeholder checks on bot-detector.rebrowser.net.
+
+    Runs only on the page's own origin (returns error otherwise). Uses main-world
+    Runtime.evaluate for dummyFn() and document.getElementById('detections-json')
+    (sourceUrlLeak): plain page calls that carry no automation fingerprint (no
+    sourceURL / UtilityScript frames).
+
+    The other two placeholders are deliberately NOT triggered:
+    - mainWorldExecution fires whenever any script calls getElementsByClassName in
+      the main world — triggering it from CDP would itself trip the probe and
+      produce a false red; this app has no automation library running page calls.
+    - exposeFunctionLeak fires on page.exposeFunction / Runtime.addBinding, which
+      this app never uses.
+    """
+    ws_url = await asyncio.to_thread(_find_page_ws_url, port)
+    if not ws_url:
+        return {"success": False, "error": "未找到页面 target（CDP /json 不可达）"}
+    client = AsyncCDPClient(ws_url)
+    try:
+        await client.connect(timeout=min(timeout, 5.0))
+        info = await client.call("Runtime.evaluate", {
+            "expression": "JSON.stringify({origin: location.origin, href: location.href, title: document.title})",
+            "returnByValue": True,
+        }, timeout=5.0)
+        meta = json.loads(info.get("result", {}).get("result", {}).get("value") or "{}")
+        if "bot-detector.rebrowser.net" not in (meta.get("origin") or ""):
+            return {"success": False, "error": "当前页面不是 bot-detector.rebrowser.net，未触发检测"}
+        trig = await client.call("Runtime.evaluate", {
+            "expression": "JSON.stringify({dummy: typeof window.dummyFn === 'function' ? window.dummyFn() : 'missing', id: !!document.getElementById('detections-json')})",
+            "returnByValue": True,
+        }, timeout=5.0)
+        await asyncio.sleep(1.5)
+        det = await client.call("Runtime.evaluate", {
+            "expression": "JSON.stringify((window.detections||[]).map(d=>({type:d.type, rating:d.rating, note:String(d.note||'').replace(/<[^>]+>/g,' ').replace(/\\s+/g,' ').trim().slice(0,200)})))",
+            "returnByValue": True,
+        }, timeout=5.0)
+        detections = json.loads(det.get("result", {}).get("result", {}).get("value") or "[]")
+        triggered = json.loads(trig.get("result", {}).get("result", {}).get("value") or "{}")
+        reds = [d for d in detections if isinstance(d, dict) and d.get("rating", 0) > 0]
+        return {
+            "success": True,
+            "triggered": triggered,
+            "detections": detections,
+            "total": len(detections),
+            "red_count": len(reds),
+            "reds": reds,
+            "note": "已主动触发 dummyFn 与 sourceUrlLeak；mainWorldExecution（主世界调用页面函数即会触发，从 CDP 触发本身就会造成假红）与 exposeFunctionLeak（需 page.exposeFunction / Runtime.addBinding，本应用不使用）保持占位未触发。",
+        }
+    except Exception as e:
+        return {"success": False, "error": f"触发检测失败: {e}"}
+    finally:
+        await client.close()

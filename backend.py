@@ -42,14 +42,22 @@ from pydantic import BaseModel
 
 from cdp_helper import (
     AsyncCDPClient,
+    check_locale_geo_consistency,
     close_browser_via_cdp,
     export_cookies_via_cdp,
+    fetch_exit_geo,
     http_get_json_local,
+    human_click,
+    human_mouse_move,
+    human_scroll,
+    human_type,
+    human_action_via_cdp,
     import_cookies_via_cdp,
     maintain_cdp_environment,
     parse_proxy_auth,
     test_proxy_connectivity,
     tile_browser_window_via_cdp,
+    trigger_bot_detector_checks,
 )
 from vault_crypto import LocalVault, MIN_MASTER_PASSWORD_LEN
 
@@ -110,6 +118,7 @@ TRANSIENT_PROFILE_KEYS = {
     "cookies_count",
     "has_data",
     "twofa_info",
+    "geo_hint",
     "_password_locked",
     "_twofa_secret_locked",
     "_proxy_server_locked",
@@ -203,6 +212,9 @@ DEFAULT_SETTINGS = {
     # Explicit opt-in to storing password / twofa_secret / proxy_server in
     # plaintext profiles.json when the vault is disabled (default: refuse).
     "allow_plaintext_secrets": False,
+    # Show a yellow hint in the profile list when the exit IP country/timezone
+    # disagrees with the profile's timezone/language (hint only, never auto-fixes).
+    "geo_consistency_hint": True,
 }
 
 
@@ -596,6 +608,7 @@ class ProfileItem(BaseModel):
     extra_urls: Optional[str] = ""
     extra_args: Optional[str] = ""
     inject_js_fingerprint: Optional[bool] = True
+    humanize_input: Optional[bool] = False
     environment: Optional[EnvironmentConfig] = None
     user_data_dir: Optional[str] = ""
     notes: Optional[str] = ""
@@ -693,6 +706,23 @@ class BatchUpdateRequest(BaseModel):
 class ActionRequest(BaseModel):
     id: str
     url: Optional[str] = ""
+
+
+class HumanInputRequest(BaseModel):
+    action: str  # click | type | scroll | move
+    x: Optional[float] = None
+    y: Optional[float] = None
+    x0: Optional[float] = None
+    y0: Optional[float] = None
+    text: Optional[str] = ""
+    delta_y: Optional[float] = 0
+    humanize: Optional[bool] = None
+
+
+class GeoCheckRequest(BaseModel):
+    proxy_server: Optional[str] = ""
+    lang: Optional[str] = ""
+    timezone: Optional[str] = "Auto"
 
 
 class ProxyTestRequest(BaseModel):
@@ -1256,6 +1286,42 @@ def _refresh_process_states(profiles: List[dict]) -> int:
     return active_count
 
 
+# Exit-IP geo consistency hints (cache only; never blocks /api/profiles, never mutates profiles).
+_GEO_HINT_CACHE: Dict[str, Dict[str, Any]] = {}
+_GEO_HINT_LOCK = threading.Lock()
+_GEO_HINT_TTL = 600.0
+
+
+def _compute_geo_hint(profile: dict) -> Optional[dict]:
+    """Query exit IP geo for a profile and compare with its timezone/language."""
+    try:
+        proxy = (profile.get("proxy_server") or "").strip() if profile.get("proxy_mode") == "custom" else ""
+        geo = fetch_exit_geo(proxy)
+        if not geo.get("success"):
+            return None
+        env = profile.get("environment") or {}
+        res = check_locale_geo_consistency(env.get("lang", ""), env.get("timezone", "Auto"), geo)
+        res["at"] = time.time()
+        return res
+    except Exception:
+        return None
+
+
+def _refresh_geo_hint_async(profile_id: str, profile_snapshot: dict) -> None:
+    res = _compute_geo_hint(profile_snapshot)
+    if res is not None:
+        with _GEO_HINT_LOCK:
+            _GEO_HINT_CACHE[str(profile_id)] = res
+
+
+def _get_geo_hint(profile_id: str) -> Optional[dict]:
+    with _GEO_HINT_LOCK:
+        cached = _GEO_HINT_CACHE.get(str(profile_id))
+    if cached and time.time() - cached.get("at", 0) < _GEO_HINT_TTL:
+        return {k: v for k, v in cached.items() if k != "at"}
+    return None
+
+
 def _spawn_cdp_env_task(port: int, pid_str: str, env_cfg: dict, proc: subprocess.Popen):
     try:
         loop = asyncio.get_running_loop()
@@ -1562,6 +1628,7 @@ def list_profiles():
     if err:
         return err
     _refresh_process_states(profiles)
+    geo_enabled = bool(load_settings().get("geo_consistency_hint", True))
     for p in profiles:
         pid_str = str(p["id"])
         p_dir = get_profile_data_dir(pid_str, p.get("user_data_dir"))
@@ -1570,6 +1637,7 @@ def list_profiles():
         p["has_data"] = summary["total"] > 0
         sec = p.get("twofa_secret", "")
         p["twofa_info"] = calculate_totp(sec) if sec else None
+        p["geo_hint"] = _get_geo_hint(pid_str) if geo_enabled else None
     return {"success": True, "profiles": profiles, "vault": vault.status()}
 
 
@@ -1617,6 +1685,7 @@ async def add_profile(req: ProfileItem):
             "extra_urls": (req.extra_urls or "").strip(),
             "extra_args": (req.extra_args or "").strip(),
             "inject_js_fingerprint": bool(req.inject_js_fingerprint) if req.inject_js_fingerprint is not None else True,
+            "humanize_input": bool(req.humanize_input) if req.humanize_input is not None else False,
             "environment": env_cfg,
             "user_data_dir": rel_dir,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1698,6 +1767,7 @@ async def update_profile(req: ProfileItem):
                 p["extra_urls"] = (req.extra_urls or "").strip()
                 p["extra_args"] = (req.extra_args or "").strip()
                 p["inject_js_fingerprint"] = bool(req.inject_js_fingerprint) if req.inject_js_fingerprint is not None else True
+                p["humanize_input"] = bool(req.humanize_input) if req.humanize_input is not None else False
                 p["notes"] = req.notes or ""
                 if req.environment:
                     p["environment"] = req.environment.model_dump()
@@ -2281,6 +2351,12 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
         _save_running_registry()
 
         _spawn_cdp_env_task(port, pid_str, env_cfg, proc)
+        if settings.get("geo_consistency_hint", True):
+            # Background hint only: resolve exit IP geo and cache it for the profile list.
+            try:
+                threading.Thread(target=_refresh_geo_hint_async, args=(pid_str, dict(profile)), daemon=True).start()
+            except Exception:
+                pass
 
         # Update last_used directly on raw profiles so locked encrypted secrets are never disturbed
         async with profiles_lock:
@@ -2421,6 +2497,80 @@ async def tile_running_browsers(req: TileWindowsRequest):
     return {"success": True, "tiled": tiled, "total": n, "grid": f"{cols}x{rows}", "message": f"已将 {tiled}/{n} 个窗口按 {cols}×{rows} 网格平铺"}
 
 
+# ----------------- Thin Human-like Input (optional, default off per profile) -----------------
+@app.post("/api/profiles/{profile_id}/input")
+async def profile_human_input(profile_id: str, req: HumanInputRequest):
+    """Optional thin wrapper for human-like mouse/keyboard input on a running profile window.
+
+    Off by default (profile.humanize_input must be true) unless the request passes humanize=true.
+    Never dispatched automatically by the app; only explicit API callers trigger it.
+    """
+    profiles = load_raw_profiles()
+    prof = next((p for p in profiles if str(p["id"]) == str(profile_id)), None)
+    if not prof:
+        return {"success": False, "error": "配置不存在"}
+    info = running_processes.get(str(profile_id))
+    if not info or not info.get("port"):
+        return {"success": False, "error": "请先启动该浏览器窗口后再执行输入操作"}
+    proc = info.get("proc")
+    if proc is not None and proc.poll() is not None:
+        return {"success": False, "error": "浏览器窗口已退出"}
+    if proc is None and not _pid_alive(int(info.get("pid") or 0)):
+        return {"success": False, "error": "浏览器窗口已退出"}
+    humanize = bool(req.humanize) if req.humanize is not None else bool(prof.get("humanize_input"))
+    if req.action not in ("move", "click", "type", "scroll"):
+        return {"success": False, "error": "action 仅支持 move / click / type / scroll"}
+    params = {"x": req.x, "y": req.y, "x0": req.x0, "y0": req.y0, "text": req.text or "", "delta_y": req.delta_y or 0}
+    return await human_action_via_cdp(int(info["port"]), req.action, params, humanize=humanize)
+
+
+# ----------------- Exit IP Geo Consistency (hint only, never auto-fixes) -----------------
+@app.post("/api/profiles/{profile_id}/geo-check")
+def profile_geo_check(profile_id: str):
+    """Check a profile's timezone/language against its exit IP geo; returns warnings only."""
+    profiles = load_raw_profiles()
+    prof = next((p for p in profiles if str(p["id"]) == str(profile_id)), None)
+    if not prof:
+        return {"success": False, "error": "配置不存在"}
+    proxy = (prof.get("proxy_server") or "").strip() if prof.get("proxy_mode") == "custom" else ""
+    if prof.get("_proxy_server_locked"):
+        return {"success": False, "error": "代理凭据已加密锁定，无法检测出口归属地"}
+    geo = fetch_exit_geo(proxy)
+    if not geo.get("success"):
+        return {"success": False, "error": geo.get("error") or "无法获取出口 IP 归属地"}
+    env = prof.get("environment") or {}
+    res = check_locale_geo_consistency(env.get("lang", ""), env.get("timezone", "Auto"), geo)
+    res["id"] = profile_id
+    res["name"] = prof.get("name")
+    res["proxy"] = proxy
+    return res
+
+
+@app.post("/api/geo/check")
+def geo_check_values(req: GeoCheckRequest):
+    """Stateless geo consistency check for edit-form values (before saving)."""
+    geo = fetch_exit_geo(req.proxy_server or "")
+    if not geo.get("success"):
+        return {"success": False, "error": geo.get("error") or "无法获取出口 IP 归属地"}
+    res = check_locale_geo_consistency(req.lang or "", req.timezone or "Auto", geo)
+    res["proxy"] = (req.proxy_server or "").strip()
+    return res
+
+
+@app.post("/api/profiles/{profile_id}/bot-detector")
+async def profile_bot_detector(profile_id: str):
+    """Actively trigger the bot-detector.rebrowser.net placeholder checks on the running profile page."""
+    info = running_processes.get(str(profile_id))
+    if not info or not info.get("port"):
+        return {"success": False, "error": "请先在该配置窗口中打开 https://bot-detector.rebrowser.net/ 后再触发"}
+    proc = info.get("proc")
+    if proc is not None and proc.poll() is not None:
+        return {"success": False, "error": "浏览器窗口已退出"}
+    if proc is None and not _pid_alive(int(info.get("pid") or 0)):
+        return {"success": False, "error": "浏览器窗口已退出"}
+    return await trigger_bot_detector_checks(int(info["port"]))
+
+
 # ----------------- TOTP, Proxy & Folder Utilities -----------------
 @app.post("/api/2fa/calculate")
 def calc_totp_direct(secret: str = Query(...)):
@@ -2466,8 +2616,11 @@ def open_folder(path: Optional[str] = None, profile_id: Optional[str] = None, ki
 
 @app.post("/api/settings/update")
 def update_settings(settings: dict):
-    if isinstance(settings, dict) and "allow_plaintext_secrets" in settings:
-        settings = {**settings, "allow_plaintext_secrets": bool(settings.get("allow_plaintext_secrets"))}
+    if isinstance(settings, dict):
+        if "allow_plaintext_secrets" in settings:
+            settings = {**settings, "allow_plaintext_secrets": bool(settings.get("allow_plaintext_secrets"))}
+        if "geo_consistency_hint" in settings:
+            settings = {**settings, "geo_consistency_hint": bool(settings.get("geo_consistency_hint"))}
     save_settings(settings)
     return {"success": True, "settings": load_settings()}
 

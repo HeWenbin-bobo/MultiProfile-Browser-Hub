@@ -196,5 +196,60 @@ class TestInjectJsSwitch(unittest.TestCase):
         self.assertIn("devicePixelRatio", s)
 
 
+class TestHumanInputHelpers(unittest.TestCase):
+    def test_mouse_path_is_bezier_and_reaches_target(self):
+        import random
+        rng = random.Random(7)
+        pts = cdp_helper.human_mouse_path(100, 100, 500, 300, rng)
+        self.assertGreaterEqual(len(pts), 8)
+        self.assertAlmostEqual(pts[-1][0], 500, delta=0.5)
+        self.assertAlmostEqual(pts[-1][1], 300, delta=0.5)
+        # path should not be a straight line: some intermediate point has non-zero deviation from the chord
+        (x0, y0), (x1, y1) = (100, 100), (500, 300)
+        dx, dy = x1 - x0, y1 - y0
+        dev = max(abs((p[0] - x0) * dy - (p[1] - y0) * dx) / (dx * dx + dy * dy) ** 0.5 for p in pts[:-1])
+        self.assertGreater(dev, 1.0)
+
+    def test_short_move_single_step(self):
+        import random
+        self.assertEqual(cdp_helper.human_mouse_path(10, 10, 11, 10, random.Random(1)), [(11, 10)])
+
+    def test_helpers_are_async_callables(self):
+        import inspect
+        for fn in (cdp_helper.human_mouse_move, cdp_helper.human_click, cdp_helper.human_type,
+                   cdp_helper.human_scroll, cdp_helper.human_action_via_cdp):
+            self.assertTrue(inspect.iscoroutinefunction(fn), fn.__name__)
+
+
+class TestGeoConsistency(unittest.TestCase):
+    GEO_CN = {"ip": "112.91.153.82", "country": "China", "countryCode": "CN", "timezone": "Asia/Shanghai"}
+    GEO_US = {"ip": "1.2.3.4", "country": "United States", "countryCode": "US", "timezone": "America/New_York"}
+
+    def test_mismatch_warns(self):
+        res = cdp_helper.check_locale_geo_consistency("en-US,en;q=0.9", "Asia/Tokyo", self.GEO_CN)
+        self.assertFalse(res["timezone_match"])
+        self.assertFalse(res["lang_match"])
+        self.assertEqual(len(res["warnings"]), 2)
+
+    def test_match_no_warnings(self):
+        res = cdp_helper.check_locale_geo_consistency("zh-CN,zh;q=0.9", "Asia/Shanghai", self.GEO_CN)
+        self.assertTrue(res["timezone_match"])
+        self.assertTrue(res["lang_match"])
+        self.assertEqual(res["warnings"], [])
+
+    def test_auto_timezone_skips_timezone_check(self):
+        res = cdp_helper.check_locale_geo_consistency("en-US", "Auto", self.GEO_US)
+        self.assertIsNone(res["timezone_match"])
+        self.assertTrue(res["lang_match"])
+        self.assertEqual(res["warnings"], [])
+
+    def test_unknown_country_skips_language_check(self):
+        geo = {"ip": "5.6.7.8", "country": "Atlantis", "countryCode": "ZZ", "timezone": "UTC"}
+        res = cdp_helper.check_locale_geo_consistency("en-US", "UTC", geo)
+        self.assertIsNone(res["lang_match"])
+        self.assertTrue(res["timezone_match"])
+        self.assertEqual(res["warnings"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
