@@ -1152,9 +1152,16 @@ def parse_proxy_auth(proxy_server: str) -> Tuple[str, Optional[Tuple[str, str]]]
 
 
 async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any], proc):
-    """Attach to browser CDP and apply per-profile protocol & JS overrides across tabs."""
-    script = build_environment_script(profile_id, fp)
-    worker_script = build_worker_environment_script(profile_id, fp)
+    """Attach to browser CDP and apply per-profile protocol & JS overrides across tabs.
+
+    fp["inject_js_fingerprint"] (default True): when False, only protocol-level
+    overrides (UA/UA-CH, timezone, locale, proxy auth) are applied and no JS
+    fingerprint script is injected — for kernels that spoof fingerprints
+    natively (fingerprint-chromium / Clearcote) so the two layers don't fight.
+    """
+    inject_js = fp.get("inject_js_fingerprint", True) is not False
+    script = build_environment_script(profile_id, fp) if inject_js else ""
+    worker_script = build_worker_environment_script(profile_id, fp) if inject_js else ""
     ua_params = build_ua_override_params(fp)
     tz_id = (fp.get("timezone") or "").strip()
     lang_raw = (fp.get("lang") or "en-US").split(",")[0].strip()
@@ -1198,7 +1205,8 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
         # and is never sent here. Page.enable is required for addScriptToEvaluateOnNewDocument
         # to take effect on navigations; it does not expose the Runtime console hook.
         await safe_call("Page.enable", {}, sid)
-        await safe_call("Page.addScriptToEvaluateOnNewDocument", {"source": script}, sid)
+        if inject_js:
+            await safe_call("Page.addScriptToEvaluateOnNewDocument", {"source": script}, sid)
         if ua_params.get("userAgent"):
             await safe_call("Emulation.setUserAgentOverride", ua_params, sid)
         if tz_id and tz_id.lower() != "auto":
@@ -1213,21 +1221,23 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
                 "patterns": [{"urlPattern": "*"}],
                 "handleAuthRequests": True,
             }, sid)
-        # Auto-attach dedicated/shared workers for this page so WorkerNavigator can
-        # be patched before the worker script runs (page-level addScriptToEvaluate
-        # OnNewDocument does not apply inside workers).
-        await safe_call("Target.setAutoAttach", {
-            "autoAttach": True,
-            "waitForDebuggerOnStart": True,
-            "flatten": True,
-            "filter": [{"type": "worker", "exclude": False}],
-        }, sid)
-        if evaluate:
-            await safe_call("Runtime.evaluate", {"expression": script}, sid)
+        if inject_js:
+            # Auto-attach dedicated/shared workers for this page so WorkerNavigator can
+            # be patched before the worker script runs (page-level addScriptToEvaluate
+            # OnNewDocument does not apply inside workers).
+            await safe_call("Target.setAutoAttach", {
+                "autoAttach": True,
+                "waitForDebuggerOnStart": True,
+                "flatten": True,
+                "filter": [{"type": "worker", "exclude": False}],
+            }, sid)
+            if evaluate:
+                await safe_call("Runtime.evaluate", {"expression": script}, sid)
 
     async def prepare_worker(sid: str):
         try:
-            await safe_call("Runtime.evaluate", {"expression": worker_script}, sid)
+            if inject_js:
+                await safe_call("Runtime.evaluate", {"expression": worker_script}, sid)
         finally:
             try:
                 await client.call("Runtime.runIfWaitingForDebugger", {}, session_id=sid)
@@ -1243,8 +1253,9 @@ async def maintain_cdp_environment(port: int, profile_id: str, fp: Dict[str, Any
                 await client.call("Runtime.runIfWaitingForDebugger", {}, session_id=sid)
             except Exception:
                 pass
-        # Also patch an already-loaded document (e.g. the initial tab); the script is idempotent.
-        await safe_call("Runtime.evaluate", {"expression": script}, sid)
+        if inject_js:
+            # Also patch an already-loaded document (e.g. the initial tab); the script is idempotent.
+            await safe_call("Runtime.evaluate", {"expression": script}, sid)
 
     def handle_event(msg: dict):
         method = msg.get("method")

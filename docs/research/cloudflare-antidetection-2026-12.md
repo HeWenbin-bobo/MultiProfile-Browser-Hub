@@ -133,7 +133,7 @@
 3. **换/推荐 fingerprint-chromium 内核（不改代码，只改预设与文档）**：
    - `adryfish/fingerprint-chromium` 是 Chromium 系、有 Windows/macOS/Linux 构建、BSD-3-Clause、参数覆盖 UA-CH 品牌（`--fingerprint-brand=Chrome`）、品牌版本、平台版本、硬件并发、时区（`--timezone`）、语言（`--lang` / `--accept-lang`）、Canvas/WebGL/字体/音频/ClientRects 等；且内核层面处理了 `Runtime.enable` 检测与 `navigator.webdriver`。
    - 把「填入 fingerprint-chromium 预设」从当前单参数 `--fingerprint=<id>` 扩展为完整推荐参数，并在 README/AGENTS 中说明：下载 fingerprint-chromium 的 Windows zip、在配置里绑定 `chrome.exe`、选择预设即可；其 `--version` 行为与版本检测需实测（类似 Clearcote 的 manifest 回退）。
-   - 注意：本项目自己的 CDP 注入仍会生效（UA/时区/语言/Canvas/WebGL 覆盖），绑定外部内核时可能与其内核级伪装叠加；建议绑定这类内核时提供「仅 CDP 时区/语言，不注入 JS 指纹脚本」或文档说明二选一（**待设计**）。
+   - 注意：本项目自己的 CDP 注入仍会生效（UA/时区/语言/Canvas/WebGL 覆盖），绑定外部内核时可能与其内核级伪装叠加；建议绑定这类内核时提供「仅 CDP 时区/语言，不注入 JS 指纹脚本」或文档说明二选一（**待设计**；已在第三轮 §9 以 profile 字段 `inject_js_fingerprint` 实现）。
 4. **IP 与行为（非代码或半自动）**：
    - 住宅/移动 IP；会话期间不换 IP；通过挑战后复用 `cf_clearance` 与 `user-data-dir`；避免 200ms 级操作间隔；低频访问。
    - 本项目可做：代理健康检查里显示出口 IP 的 ASN/国家（当前 `GET /api/proxies/health` 已有出口 IP/延迟，可加地理提示）；不自动换线（已有原则）。
@@ -195,7 +195,7 @@
 | `enumerateDevices()` 原生返回 `MediaDeviceInfo.prototype` 实例（`toString` 为 `[object MediaDeviceInfo]`，`videoinput` 为 `InputDeviceInfo` 且有 `getCapabilities()`，实例无自有属性）；项目用自定义 `deviceProto` 导致 `Object.prototype.toString` 为 `[object Object]`、无 `getCapabilities` | 改为在原生 `MediaDeviceInfo.prototype` 上装 getter + `toJSON`，在 `InputDeviceInfo.prototype` 上装 `getCapabilities`；`videoinput` 用 `InputDeviceInfo.prototype` |
 | `navigator.getBattery()` 原生返回 `BatteryManager` 实例（无自有属性，getter 在原型）；项目返回普通对象字面量（`[object Object]`、自有属性一堆） | 改为 `Object.create(BatteryManager.prototype)` + 原型 getter + WeakMap 数据，多次调用返回同一实例 |
 | `enumerateDevices` / `getBattery` / `requestAdapter` 等 promise 方法在错误 `this` 上原生抛 `TypeError`；v2.4 包装只调 `orig.apply(this)` 后直接返回 `Promise.resolve(...)`，错误 `this` 不抛错（异步拒绝也没有） | 新增 `brandChecked(orig, thisArg, args, produce)`：用调用者 `this` 调原生方法，原生抛 `TypeError` 就同步抛；原生返回 Promise 时 `then` 后再给伪装值 |
-| `fingerprint-chromium` v150（Windows）同时开 `--fingerprint` 内核 Canvas 伪装与我们的 CDP Canvas 注入时，`toDataURL()`/`getImageData()` **死锁**，页面渲染线程卡住、CDP 无响应 | ① 启动时若 `extra_args` 含 `--fingerprint*`，后端自动追加 `--disable-spoofing=canvas`（已有 `--disable-spoofing=...` 则合并 `canvas`）；② UI 的 fingerprint-chromium 预设也直接带上；③ 文档注明 Canvas 噪点由本项目 CDP 注入负责 |
+| `fingerprint-chromium` v150（Windows）开 `--fingerprint` 内核 Canvas 伪装后，`toDataURL()`/`getImageData()` **卡住**（页面渲染线程卡住、CDP 无响应；第三轮复核：单跑内核不接 CDP 注入也会复现，非 CDP 注入导致） | ① 启动时若 `extra_args` 含 `--fingerprint*`，后端自动追加 `--disable-spoofing=canvas`（已有 `--disable-spoofing=...` 则合并 `canvas`）；② UI 的 fingerprint-chromium 预设也直接带上；③ 文档注明 Canvas 噪点由本项目 CDP 注入负责 |
 
 ### 8.2 fingerprint-chromium 实测（adryfish/fingerprint-chromium v150.0.7871.186，Windows zip）
 
@@ -205,7 +205,7 @@
   - 语言 `en-US,en`、时区 `Asia/Tokyo`、`hardwareConcurrency=8`（`--fingerprint-hardware-concurrency=8`）、`deviceMemory=16`（内核生成，项目 CDP 覆盖为配置值 8）、`platform=Win32`、`webdriver=false`。
   - `--fingerprint-brand-version=150.0.7871.186` 实测可把 UA-CH `fullVersionList`/`uaFullVersion` 对齐到 manifest 版本；`--fingerprint-platform-version=15.0.0` 实测可改 `platformVersion`（默认 19.0.0）。
   - WebGL：`--fingerprint` 下内核自动选 GPU（本次 Intel `ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) ...)`、`MAX_VERTEX_UNIFORM_VECTORS=4096`）；因本项目 CDP 注入后展示的是配置的 NVIDIA RTX 3060 模板（`MAX_VERTEX_UNIFORM_VECTORS=4095`）。若想保留内核 GPU 伪装，可设 `--disable-spoofing=gpu` 或在 UI 选 Intel 模板。
-  - **冲突**：`--fingerprint` 的 Canvas 伪装与我们的 `toDataURL`/`getImageData` 注入一起会死锁（页面卡住、CDP 超时）。加 `--disable-spoofing=canvas` 后页面正常、`toDataURL` 与 `getImageData` 正常返回、CDP 注入生效。
+  - **冲突**：`--fingerprint` 的 Canvas 伪装会卡住 `toDataURL`/`getImageData`（第三轮复核：单跑内核也复现，与 CDP 注入无关）。加 `--disable-spoofing=canvas` 后页面正常、`toDataURL` 与 `getImageData` 正常返回、CDP 注入生效。
   - 无 `--fingerprint` 时内核不改指纹（UA 仍是 `150.0.0.0`、UA-CH 无 `Google Chrome`、语言/时区跟随宿主）。
 - 预设参数最终形态：`--fingerprint=<id> --fingerprint-platform=<os> --fingerprint-brand=Chrome --fingerprint-hardware-concurrency=<n> --lang=<lang> --accept-lang=<list> --disable-spoofing=canvas [--timezone=<tz>]`；后端兜底自动追加/合并 `--disable-spoofing=canvas`。
 
@@ -221,3 +221,30 @@
 - `navigator.gpu.requestAdapter()` 仍返回 `null`（原生有 adapter，含 `info.vendor/architecture` 等）；`document.fonts`、插件列表、WebRTC 媒体设备标签等仍属内核级差异。
 - 时区/语言与 IP 地理一致性、住宅 IP、真人行为节奏仍是非代码层建议。
 - fingerprint-chromium 预设与我们的 CDP 注入同时开启时，部分内核级伪装（Canvas 已关闭；WebGL 以 CDP 为准）会由 CDP 覆盖，属「二选一」设计。
+
+## 9. 第三轮：`inject_js_fingerprint` 开关、探针补齐与边界说明（2026-12-23，`feat/antidetect-v24x`）
+
+落实用户评审中的第 1、5 项（以及第 4 项中不联网也能做的文案部分），不改版本号（仍 2.4.0）：
+
+### 9.1 内核级指纹 vs CDP 注入「二选一」开关（报告 §5 第 3 项「待设计」→ 已实现）
+
+- profile 新字段 `inject_js_fingerprint`（默认 `true`；`ProfileItem`、add/update 落盘、编辑页复选框；旧配置缺省视为 `true`）。
+- 启动时 `env_cfg["inject_js_fingerprint"] = inject_js` 传给 `maintain_cdp_environment`；为 `False` 时：
+  - 不构建/不注入页面脚本（`Page.addScriptToEvaluateOnNewDocument` 跳过）与 Worker 脚本，不对 page session 发 `Target.setAutoAttach`；
+  - **仍保留**协议级覆盖：`Emulation.setUserAgentOverride`（UA/UA-CH）、`Emulation.setTimezoneOverride`、`Emulation.setLocaleOverride`、认证代理 `Fetch.enable`，以及 `Page.enable`（只为协议级设置生效）。
+- 实测（真实 Chrome 158）：`inject_js_fingerprint=False` 时 `navigator.platform=Win32`（原生）、`hardwareConcurrency=32`（宿主）、`languages=zh-CN`（宿主）、WebGL 渲染器为宿主 RTX 5090 D、`deviceCount=2`、`voices=0`、`tz=Asia/Tokyo`（CDP 时区覆盖仍生效）；`True` 时恢复全部注入值（cores=8、RTX 3060 模板、devices=4、voices=3 等）。
+- 与 `_augment_extra_args` 的关系：实测确认 fingerprint-chromium v150 的 `--fingerprint` Canvas 伪装在本机**即使不接 CDP 注入也会卡住** `toDataURL`/`getImageData`（单跑内核 `--fingerprint=1` 即复现，加 `--disable-spoofing=canvas` 即恢复），因此 `_augment_extra_args` 不再按 `inject_js` 跳过，始终对含 `--fingerprint*` 的配置追加/合并 `--disable-spoofing=canvas`。内核模式（`inject_js_fingerprint=False` + fingerprint-chromium 预设）实测：`/test-env` 可正常响应，UA 150.0.7871.186、UA-CH 含 `Google Chrome`、`hardwareConcurrency=8`、`langs=[en-US,en;q=0.9]`、`tz=Asia/Tokyo`、WebGL 为内核选的 Intel 模板（`Google Inc. (Intel)` / `ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x0000A7A0) ...)`）、`webdriver=false`、无 CDP 注入痕迹。
+
+### 9.2 `/test-env` 自检页探针补齐（第 5 项）
+
+- 品牌检查（错误 `this` 抛 `TypeError`，promise 方法按 reject 处理）：`Navigator.platform` / `Navigator.languages` getter、`WebGL.getParameter`、`Canvas.toDataURL`、`MediaDevices.enumerateDevices`、`Navigator.getBattery`、`GPU.requestAdapter`、`SpeechSynthesis.getVoices`、`AudioContext.sampleRate` getter。
+- 身份/形状检查：`navigator.languages` 跨调用同一数组；WebGL2 GLSL 字符串含 `ES 3.0 Chromium`；`SpeechSynthesisVoice` 同对象/每次新数组/无自有属性；`MediaDeviceInfo`/`InputDeviceInfo` `toStringTag` 与 `getCapabilities`；`BatteryManager` `[object BatteryManager]` 且无自有属性。
+- 边界项（INFO，不计入 ALL PASS）：`navigator.gpu.requestAdapter()` 返回 null；`document.fonts` 的 `size`（字体列表需内核级）。
+- 报告 `lastReport.maskChecks` 记录每项检查；实测 `/test-env` 31 行全部 PASS、`kpi-mask=ALL PASS`。
+
+### 9.3 仍未做（明确边界）
+
+- 行为层拟人化输入（鼠标轨迹/打字节奏）：本项目无自动化输入通道（纯 CDP 启动/注入，不派发 `Input.*` 事件），未做；属第 3 项，若将来增加脚本化操作再考虑。
+- 时区/语言与出口 IP 一致性校验：未新增联网查 IP 的接口；UI 已提示「时区应与代理 IP 所在国家/地区一致」，`/api/proxies/health` 仍只返回出口 IP 与延迟（不自动改配置）。
+- rebrowser-bot-detector 的 4 项占位（`dummyFn`/`sourceUrlLeak`/`mainWorldExecution`/`exposeFunctionLeak`）需从自动化脚本主动调用，本项目无自动化调用通道，未主动触发；检测页已确认 20 项无红。
+- `navigator.gpu.requestAdapter()` 仍返回 null、`document.fonts`/插件列表等内核级差异仍在（已在 `/test-env` 标 INFO）。

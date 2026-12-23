@@ -325,6 +325,87 @@
       allOk = allOk && noLeak;
       checks.push(['window 注入标志泄露检查', noLeak ? '无任何全局标志' : leakedKeys.join(', '), { cls: noLeak ? 'pass' : 'fail', text: noLeak ? 'CLEAN' : 'LEAKED' }]);
       checks.push(['navigator.webdriver', String(navigator.webdriver), { cls: !navigator.webdriver ? 'pass' : 'warn', text: !navigator.webdriver ? 'FALSE' : 'TRUE' }]);
+
+      // Brand-check: wrong `this` on native getters/methods must throw like native Chrome.
+      // Promise-returning natives (enumerateDevices/getBattery/requestAdapter) reject with
+      // TypeError instead of throwing synchronously, so await both shapes.
+      const brandThrow = async (label, fn) => {
+        let threw = false;
+        try {
+          const r = fn();
+          if (r && typeof r.then === 'function') await r;
+        } catch (e) { threw = e && e.name === 'TypeError'; }
+        checks.push([label, threw ? '错误 this 抛 TypeError（与原生一致）' : '未抛错（可能被 JS 注入覆盖）', { cls: threw ? 'pass' : 'warn', text: threw ? 'PASS' : 'WARN' }]);
+        return threw;
+      };
+      try {
+        const platDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'platform');
+        if (platDesc && platDesc.get) await brandThrow('Navigator.platform getter 品牌检查', () => platDesc.get.call(Object.create(null)));
+        const langsDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'languages');
+        if (langsDesc && langsDesc.get) await brandThrow('Navigator.languages getter 品牌检查', () => langsDesc.get.call({}));
+        if (typeof WebGLRenderingContext !== 'undefined') await brandThrow('WebGL.getParameter 品牌检查', () => WebGLRenderingContext.prototype.getParameter.call({}, 37445));
+        await brandThrow('Canvas.toDataURL 品牌检查', () => HTMLCanvasElement.prototype.toDataURL.call({}));
+        if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) await brandThrow('MediaDevices.enumerateDevices 品牌检查', () => navigator.mediaDevices.enumerateDevices.call({}));
+        if (Navigator.prototype.getBattery) await brandThrow('Navigator.getBattery 品牌检查', () => Navigator.prototype.getBattery.call({}));
+        if (typeof GPU !== 'undefined' && GPU.prototype && GPU.prototype.requestAdapter) await brandThrow('GPU.requestAdapter 品牌检查', () => GPU.prototype.requestAdapter.call({}));
+        if (typeof SpeechSynthesis !== 'undefined' && SpeechSynthesis.prototype.getVoices) await brandThrow('SpeechSynthesis.getVoices 品牌检查', () => SpeechSynthesis.prototype.getVoices.call({}));
+        if (typeof AudioContext !== 'undefined') {
+          const srDesc = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'sampleRate');
+          if (srDesc && srDesc.get) await brandThrow('AudioContext.sampleRate getter 品牌检查', () => srDesc.get.call({}));
+        }
+      } catch (e) {
+        checks.push(['品牌检查探针', String(e), { cls: 'warn', text: 'N/A' }]);
+      }
+
+      // Identity / native-shape checks for the surfaces our script patches.
+      try {
+        const langSame = navigator.languages === navigator.languages;
+        checks.push(['navigator.languages 跨调用同一数组', langSame ? '同一冻结数组（与原生一致）' : '每次新数组', { cls: langSame ? 'pass' : 'fail', text: langSame ? 'PASS' : 'FAIL' }]);
+        const gl2 = document.createElement('canvas').getContext('webgl2');
+        if (gl2) {
+          const glsl2 = gl2.getParameter(gl2.SHADING_LANGUAGE_VERSION);
+          const glslOk = String(glsl2).includes('ES 3.0 Chromium');
+          checks.push(['WebGL2 GLSL 字符串', glsl2, { cls: glslOk ? 'pass' : 'warn', text: glslOk ? 'PASS' : 'CHECK' }]);
+        }
+        if (typeof SpeechSynthesis !== 'undefined' && SpeechSynthesis.prototype.getVoices) {
+          const v1 = speechSynthesis.getVoices();
+          const v2 = speechSynthesis.getVoices();
+          const voiceOk = v1.length === 0 ? true : (v1[0] === v2[0] && v1 !== v2 && Object.getOwnPropertyNames(v1[0]).length === 0);
+          checks.push(['SpeechSynthesisVoice 身份/形状', v1.length === 0 ? '无语音（N/A）' : (voiceOk ? '同对象/每次新数组/无自有属性' : '身份或形状异常'), { cls: voiceOk ? 'pass' : 'fail', text: voiceOk ? 'PASS' : 'FAIL' }]);
+        }
+        if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const tagsOk = devs.every(d => {
+            const t = Object.prototype.toString.call(d);
+            return t === '[object MediaDeviceInfo]' || t === '[object InputDeviceInfo]';
+          });
+          const capsOk = devs.every(d => (d.kind === 'videoinput' ? typeof d.getCapabilities === 'function' : d.getCapabilities === undefined));
+          checks.push(['MediaDeviceInfo/InputDeviceInfo 形状', `${devs.length} 个设备 · toStringTag ${tagsOk ? '正确' : '异常'} · getCapabilities ${capsOk ? '正确' : '异常'}`, { cls: tagsOk && capsOk ? 'pass' : 'fail', text: tagsOk && capsOk ? 'PASS' : 'FAIL' }]);
+        }
+        if (Navigator.prototype.getBattery) {
+          const b = await navigator.getBattery();
+          const batOk = Object.prototype.toString.call(b) === '[object BatteryManager]' && Object.getOwnPropertyNames(b).length === 0;
+          checks.push(['BatteryManager 形状', batOk ? '[object BatteryManager] · 无自有属性' : Object.prototype.toString.call(b) + ' · own=' + Object.getOwnPropertyNames(b).length, { cls: batOk ? 'pass' : 'fail', text: batOk ? 'PASS' : 'FAIL' }]);
+        }
+      } catch (e) {
+        checks.push(['身份/形状探针', String(e), { cls: 'warn', text: 'N/A' }]);
+      }
+
+      // Boundary surfaces that are NOT covered by app-layer injection (informational).
+      try {
+        const gpuNote = (typeof navigator.gpu !== 'undefined' && navigator.gpu)
+          ? (await navigator.gpu.requestAdapter()) === null ? 'requestAdapter() 返回 null（未伪装真实 adapter，边界项）' : 'adapter 可用（原生或内核伪装）'
+          : 'navigator.gpu 不可用';
+        checks.push(['WebGPU adapter（边界项，未覆盖）', gpuNote, { cls: 'warn', text: 'INFO' }]);
+      } catch (e) {
+        checks.push(['WebGPU adapter（边界项，未覆盖）', String(e), { cls: 'warn', text: 'INFO' }]);
+      }
+      try {
+        const fontCount = document.fonts && document.fonts.size !== undefined ? document.fonts.size : 'N/A';
+        checks.push(['document.fonts（边界项，未覆盖）', `size=${fontCount}（字体列表需内核级，未覆盖）`, { cls: 'warn', text: 'INFO' }]);
+      } catch (e) {
+        checks.push(['document.fonts（边界项，未覆盖）', String(e), { cls: 'warn', text: 'INFO' }]);
+      }
       return { checks, allOk };
     }
 
@@ -414,6 +495,7 @@
         mediaSummary,
         rectStr,
         maskAllPass: mask.allOk,
+        maskChecks: mask.checks.map(c => ({ check: c[0], detail: c[1], result: c[2] ? c[2].text : '' })),
       };
     }
 

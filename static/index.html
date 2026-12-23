@@ -689,13 +689,18 @@
                 <button type="button" class="btn btn-sm btn-secondary" @click="applyKernelPreset('clearcote')" title="填入 Clearcote 推荐参数">填入 Clearcote 预设</button>
                 <button type="button" class="btn btn-sm btn-secondary" @click="applyKernelPreset('fingerprint')" title="填入 fingerprint-chromium 推荐参数">填入 fingerprint-chromium 预设</button>
               </div>
-              <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">提示：仅当「独立浏览器内核」指向对应内核时才生效；预设使用本配置 id 作为确定性 seed。fingerprint-chromium 预设会同时带上当前配置的语言/时区/核心数与 <code>--fingerprint-brand=Chrome</code>，并加 <code>--disable-spoofing=canvas</code>（实测该内核 Canvas 伪装会卡住 toDataURL/getImageData，Canvas 噪点改由本项目 CDP 注入负责）。</div>
+              <div style="font-size:11px; color:var(--text-secondary); margin-top:4px;">提示：仅当「独立浏览器内核」指向对应内核时才生效；预设使用本配置 id 作为确定性 seed。fingerprint-chromium 预设会同时带上当前配置的语言/时区/核心数与 <code>--fingerprint-brand=Chrome</code>，并加 <code>--disable-spoofing=canvas</code>（实测该内核 Canvas 伪装在本机会卡住 toDataURL/getImageData，且与本项目 CDP 注入无关；后端也会对含 <code>--fingerprint*</code> 的配置自动追加/合并该项）。</div>
             </div>
             <div><label class="field-label">User-Agent</label><textarea v-model="editForm.environment.ua" rows="2" class="textarea-ctrl mono" style="font-size:11px;"></textarea></div>
             <div class="form-grid-2">
               <label class="alert-box" style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" class="chk" v-model="editForm.environment.canvas_noise"><span>Canvas (getImageData + 导出) 微扰</span></label>
               <label class="alert-box" style="display:flex; align-items:center; gap:8px; cursor:pointer;"><input type="checkbox" class="chk" v-model="editForm.environment.audio_noise"><span>Audio / MediaDevices / toString 伪装</span></label>
             </div>
+            <label class="alert-box" style="display:flex; align-items:flex-start; gap:8px; cursor:pointer;">
+              <input type="checkbox" class="chk" style="margin-top:2px;" v-model="editForm.inject_js_fingerprint">
+              <span><strong>注入 JS 指纹脚本（Canvas / WebGL / Audio / MediaDevices / voices 等）</strong><br>
+              <span style="font-size:11px; color:var(--text-secondary);">默认开启。绑定 fingerprint-chromium / Clearcote 等自带内核级指纹的内核时取消勾选：只保留 CDP 的 UA/UA-CH、时区、语言与代理认证覆盖，不再注入 JS 指纹脚本，避免两层伪装叠加/冲突。注意：fingerprint-chromium 的 Canvas 伪装本身在部分机器上会卡住 toDataURL/getImageData（无解，见预设说明），取消勾选也不会恢复其 Canvas 伪装（后端仍会自动加 <code>--disable-spoofing=canvas</code>）。</span></span>
+            </label>
           </template>
         </div>
         <div class="modal-foot">
@@ -909,7 +914,7 @@
         const modalTotpPreview = reactive({ code: '', remaining: 0 });
         const editForm = reactive({
           id: null, name: '', group: '默认', category: 'web', start_url: 'https://example.com',
-          username: '', password: '', twofa_secret: '', proxy_mode: 'direct', proxy_server: '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', notes: '',
+          username: '', password: '', twofa_secret: '', proxy_mode: 'direct', proxy_server: '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', inject_js_fingerprint: true, notes: '',
           environment: { os: 'Windows', ua: '', screen: '1920x1080', lang: 'en-US,en;q=0.9', timezone: 'Auto', webgl_vendor: 'Google Inc. (NVIDIA)', canvas_noise: true, audio_noise: true, webrtc: 'disable_non_proxied_udp' }
         });
 
@@ -1125,7 +1130,7 @@
           Object.assign(editForm, {
             id: null, name: `Profile-${Date.now().toString().slice(-4)}`, group: '默认', category: 'web',
             start_url: appSettings.default_landing_page || 'https://example.com', username: '', password: '', twofa_secret: '',
-            proxy_mode: appSettings.default_proxy_mode || 'direct', proxy_server: appSettings.default_proxy_server || '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', notes: '',
+            proxy_mode: appSettings.default_proxy_mode || 'direct', proxy_server: appSettings.default_proxy_server || '', browser_executable: '', extensions_dir: '', extra_urls: '', extra_args: '', inject_js_fingerprint: true, notes: '',
             environment: {
               os: hostOs,
               ua: buildUaForOs(hostOs),
@@ -1144,7 +1149,7 @@
           Object.assign(editForm, {
             id: p.id, name: p.name, group: p.group || '默认', category: p.category || 'web', start_url: p.start_url || 'https://example.com',
             username: p.username || '', password: p.password || '', twofa_secret: p.twofa_secret || '',
-            proxy_mode: p.proxy_mode || 'direct', proxy_server: p.proxy_server || '', browser_executable: p.browser_executable || '', extensions_dir: p.extensions_dir || '', extra_urls: p.extra_urls || '', extra_args: p.extra_args || '', notes: p.notes || '',
+            proxy_mode: p.proxy_mode || 'direct', proxy_server: p.proxy_server || '', browser_executable: p.browser_executable || '', extensions_dir: p.extensions_dir || '', extra_urls: p.extra_urls || '', extra_args: p.extra_args || '', inject_js_fingerprint: p.inject_js_fingerprint !== false, notes: p.notes || '',
             environment: envCopy
           });
           editTab.value = 'basic'; showEditModal.value = true; previewEditTotp();

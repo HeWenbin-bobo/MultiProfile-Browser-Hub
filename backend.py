@@ -595,6 +595,7 @@ class ProfileItem(BaseModel):
     extensions_dir: Optional[str] = ""
     extra_urls: Optional[str] = ""
     extra_args: Optional[str] = ""
+    inject_js_fingerprint: Optional[bool] = True
     environment: Optional[EnvironmentConfig] = None
     user_data_dir: Optional[str] = ""
     notes: Optional[str] = ""
@@ -1147,10 +1148,11 @@ def _validate_extra_args(raw: str) -> Optional[str]:
 def _augment_extra_args(tokens: List[str]) -> List[str]:
     """Append `--disable-spoofing=canvas` when an external kernel fingerprint engine is on.
 
-    fingerprint-chromium v150 (Windows) deadlocks toDataURL/getImageData when its
-    canvas spoofing runs together with our CDP canvas noise injection (verified
-    live); disabling only its canvas spoofing keeps our CDP canvas noise in charge.
-    Unknown switches are ignored by other Chromium builds, so this is safe for
+    fingerprint-chromium v150 (Windows, tested 2026-12-22/23) hangs on
+    toDataURL/getImageData when its canvas spoofing is active on this host —
+    the hang reproduces with the kernel's `--fingerprint` flag alone (no CDP
+    injection), and disappears with `--disable-spoofing=canvas`. Unknown
+    switches are ignored by other Chromium builds, so this is safe for
     Clearcote-style flags too.
     """
     if not any(t.split("=", 1)[0].lower() == "--fingerprint" for t in tokens):
@@ -1614,6 +1616,7 @@ async def add_profile(req: ProfileItem):
             "extensions_dir": (req.extensions_dir or "").strip(),
             "extra_urls": (req.extra_urls or "").strip(),
             "extra_args": (req.extra_args or "").strip(),
+            "inject_js_fingerprint": bool(req.inject_js_fingerprint) if req.inject_js_fingerprint is not None else True,
             "environment": env_cfg,
             "user_data_dir": rel_dir,
             "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1694,6 +1697,7 @@ async def update_profile(req: ProfileItem):
                 p["extensions_dir"] = (req.extensions_dir or "").strip()
                 p["extra_urls"] = (req.extra_urls or "").strip()
                 p["extra_args"] = (req.extra_args or "").strip()
+                p["inject_js_fingerprint"] = bool(req.inject_js_fingerprint) if req.inject_js_fingerprint is not None else True
                 p["notes"] = req.notes or ""
                 if req.environment:
                     p["environment"] = req.environment.model_dump()
@@ -2182,6 +2186,8 @@ async def _launch_browser_profile_impl(req: ActionRequest, base_url: str = ""):
     if kernel_version and env_cfg.get("ua"):
         env_cfg["ua"] = re.sub(r"Chrome/[\d.]+", f"Chrome/{kernel_version}", env_cfg["ua"])
     env_cfg["host_build"] = host_build_number()
+    inject_js = profile.get("inject_js_fingerprint", True) is not False
+    env_cfg["inject_js_fingerprint"] = inject_js
     cmd = [
         chrome_exe,
         f"--user-data-dir={p_dir}",

@@ -151,6 +151,32 @@ class TestBackendSecurity(unittest.TestCase):
         out3 = backend._augment_extra_args(["--fingerprint=1", "--disable-spoofing=canvas"])
         self.assertEqual(out3.count("--disable-spoofing=canvas"), 1)
 
+    def test_inject_js_fingerprint_toggle_persists(self):
+        # default on when omitted
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(), {"name": "js-on"})
+        data = json.loads(body)
+        self.assertTrue(data["success"])
+        self.assertTrue(data["profile"]["inject_js_fingerprint"])
+        # explicit off survives add + update + list
+        st, body = self.fx.request("/api/profiles/add", "POST", self.h(),
+                                   {"name": "js-off", "inject_js_fingerprint": False})
+        data = json.loads(body)
+        self.assertTrue(data["success"])
+        pid = str(data["profile"]["id"])
+        self.assertFalse(data["profile"]["inject_js_fingerprint"])
+        st, body = self.fx.request("/api/profiles", headers={"X-MPBH-Token": TOKEN})
+        listed = next(p for p in json.loads(body)["profiles"] if str(p["id"]) == pid)
+        self.assertFalse(listed["inject_js_fingerprint"])
+        upd = {k: listed.get(k, "") for k in ("id", "name", "group", "category", "start_url", "username",
+                                              "password", "twofa_secret", "proxy_mode", "proxy_server",
+                                              "browser_executable", "extensions_dir", "extra_urls", "extra_args", "notes")}
+        upd["inject_js_fingerprint"] = True
+        st, body = self.fx.request("/api/profiles/update", "POST", self.h(), upd)
+        self.assertTrue(json.loads(body)["success"])
+        st, body = self.fx.request("/api/profiles", headers={"X-MPBH-Token": TOKEN})
+        listed = next(p for p in json.loads(body)["profiles"] if str(p["id"]) == pid)
+        self.assertTrue(listed["inject_js_fingerprint"])
+
 
 class TestCorruptProfiles(unittest.TestCase):
     def test_corrupt_profiles_refused_and_backed_up(self):

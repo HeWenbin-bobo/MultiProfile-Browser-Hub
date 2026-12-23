@@ -163,5 +163,38 @@ class TestTamperResistanceMarkers(unittest.TestCase):
         self.assertIn("batteryInstance = Object.create(batteryProto);", s)
 
 
+class TestInjectJsSwitch(unittest.TestCase):
+    def test_script_only_built_when_switch_on(self):
+        import inspect
+        src = inspect.getsource(cdp_helper.maintain_cdp_environment)
+        # switch defaults to on; when off no script is built/injected and no worker auto-attach
+        self.assertIn('inject_js = fp.get("inject_js_fingerprint", True) is not False', src)
+        self.assertIn('build_environment_script(profile_id, fp) if inject_js else ""', src)
+        self.assertIn('build_worker_environment_script(profile_id, fp) if inject_js else ""', src)
+        self.assertIn('if inject_js:', src)
+        # protocol-level overrides are not gated by inject_js (they sit outside the guarded blocks)
+        gated = ['await safe_call("Page.addScriptToEvaluateOnNewDocument"',
+                 'await safe_call("Runtime.evaluate", {"expression": script}',
+                 'await safe_call("Target.setAutoAttach"']
+        for call in gated:
+            idx = src.index(call)
+            # the nearest preceding "if inject_js:" must be closer than the nearest preceding unguarded marker
+            before = src[:idx]
+            self.assertIn("if inject_js:", before, call)
+            last_guard = before.rindex("if inject_js:")
+            # guard must belong to this statement: no "async def"/"if ua_params"/"if tz_id"/"if locale_id" in between
+            between = before[last_guard + len("if inject_js:"):]
+            for marker in ("async def", "if ua_params", "if tz_id", "if locale_id", "if proxy_auth"):
+                self.assertNotIn(marker, between, f"{call} guard crossed {marker}")
+
+    def test_off_switch_does_not_touch_script_builders(self):
+        fp = {"os": "Windows", "screen": "1280x720", "lang": "en-US,en;q=0.9",
+              "webgl_vendor": "Google Inc. (NVIDIA)", "canvas_noise": True,
+              "audio_noise": True, "timezone": "Asia/Tokyo", "dpr": 1, "inject_js_fingerprint": False}
+        # build_environment_script ignores the flag (maintain_cdp_environment decides); script still valid
+        s = cdp_helper.build_environment_script("1", fp)
+        self.assertIn("devicePixelRatio", s)
+
+
 if __name__ == "__main__":
     unittest.main()
