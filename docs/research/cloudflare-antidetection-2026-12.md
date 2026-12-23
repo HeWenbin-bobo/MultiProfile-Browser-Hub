@@ -279,3 +279,34 @@
 ### 10.5 测试
 
 - `tests/test_cdp_helpers.py` 新增 `TestHumanInputHelpers`（3）与 `TestGeoConsistency`（4）；`tests/test_backend_security.py` 新增 `humanize_input` 默认/持久化、未启动窗口拒绝、`geo_hint` 不落盘、`geo_consistency_hint` 设置往返、未知 profile geo-check 拒绝（5）；共 41 用例。
+
+## 11. 拟人化轨迹对真实站点 Turnstile 的通过率实测（2026-12-23）
+
+目标：用本项目 `POST /api/profiles/{id}/input`（`action=click`）在公开 Turnstile 演示页做 A/B 对比，验证 `humanize_input` 对真实站点 Turnstile 的通过率影响。隔离后端 + 真实 Chrome 158，本机出口 112.91.153.82（广州联通，CN）。所有页面均使用 Cloudflare 官方测试 sitekey，返回的 token 均为 `XXXX.DUMMY.TOKEN.XXXX`（21 字符，Cloudflare 测试 key 的固定值，不代表真实站点签发）。
+
+### 11.1 页面与环境问题（先排除干扰）
+
+- `nopecha.com/demo/turnstile` 与 `2captcha.com/demo/cloudflare-turnstile` 的 `data-sitekey` 均为 `3x00000000000000000000FF`（官方 interactive 测试 key）。
+- 无头/后台窗口问题：本机在无交互的 RDP/后台会话中启动的 Chrome，页面 `document.visibilityState` 为 `hidden`，且 `Input.dispatchMouseEvent`（mouseMoved/mouseWheel）每次耗时恰好 5.0s（`Runtime.evaluate`/`mousePressed`/`mouseReleased` 为 0s）；Chrome 自身的 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion` 可让 `visibilityState` 变为 `visible` 并消除 5s 延迟。该现象在无任何项目注入的 stock Chrome 上同样存在，属本机桌面会话/窗口遮挡所致，与项目无关。
+- 本地自建页面（`http://127.0.0.1:9781/`）加载同一 `3x...FF` key 时，Turnstile iframe 返回 `errCode 400070`（配置错误），无 token；改用公开站点 `2captcha.com` / `nopecha.com` 后可正常出 token。
+
+### 11.2 结果（每次 trial 前 `Page.reload` + `Page.bringToFront`，等待 widget 可见后单击复选框，30s 内轮询 `input[name=cf-turnstile-response]` 非空记为通过）
+
+| 站点 / 模式 | 通过 | 说明 |
+|---|---|---|
+| 2captcha `3x...FF`，no-click 基线 | 0/1 | 不点击 30s 无 token（interactive 模式需要点击） |
+| 2captcha `3x...FF`，`humanize=true`（贝塞尔移动 + 停顿 + 按下/抬起） | **5/5** | 点击后约 1s 出 `XXXX.DUMMY.TOKEN.XXXX` |
+| 2captcha `3x...FF`，`humanize=false`（单次原生 mousePressed/Released） | **5/5** | 同样约 1s 出 token |
+| nopecha `3x...FF`（加遮挡 flags 让页面 visible），`humanize=true` | **3/3** | 约 1s 出 `XXXX.DUMMY.TOKEN.XXXX` |
+| nopecha `3x...FF`（同上），`humanize=false` | **3/3** | 同样通过 |
+| nopecha `3x...FF`（同上），no-click 基线 | 0/1 | 20s 无 token |
+| 本地 always-pass `1x...AA` 对照 | 通过（无点击） | 自动 `PASS 21`，`XXXX.DUMMY.TOKEN.XXXX`（说明测试 key 的验证链路正常） |
+| 本地 always-block `2x...AB` 对照 | 拒绝（`ERROR 600010`） | humanize 点击后仍 `ERROR 600010`，无 token（说明测试 key 的拒绝链路正常，点击不会伪造通过） |
+| stock Chrome（无项目注入）nopecha/2captcha，原始 CDP 点击 | 0/5、0/5（因 `visibilityState=hidden` 时未点击成功） | 加遮挡 flags 后 stock Chrome 在 nopecha 上 raw 点击 3/3 通过（见 11.3） |
+
+### 11.3 结论（诚实边界）
+
+1. **对官方测试 sitekey（`3x...FF` interactive / `1x...AA` always-pass / `2x...AB` always-block），`humanize=true` 与 `humanize=false` 的通过率没有差异**：interactive 模式下两者都 100%（5/5 + 3/3 vs 5/5 + 3/3），always-block 在两者下都被拒绝。测试 key 只校验「是否点击 + 浏览器环境」，不评估鼠标轨迹质量。
+2. **可见性/遮挡是决定性前置条件**：`visibilityState=hidden` 时（本机后台/RDP 会话常见），Turnstile 不会出 token，且 mouseMoved 每次 5s；需要窗口真正可见（真实桌面使用场景本身就是可见的；自动化场景可加 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion`，这些参数可经 `extra_args` 传入）。
+3. **无法用公开页面测出「humanize 对真实站点 Turnstile 的通过率提升」**：公开演示页只用测试 key（恒返回 DUMMY token、不评分行为）；真实站点 Turnstile 需要真实 sitekey + 真实业务后端校验，且 Turnstile 的成功率主要由 IP 信誉、浏览器指纹、Cloudflare 内部评分决定，鼠标轨迹只是其中很小的行为信号。要获得真实数据只能在自有站点（自己申请的 sitekey + 后端 `siteverify`）上做 A/B，本实验未做（不应对第三方站点做自动化绕过）。
+4. 本次只验证了 **测试 key 下 humanize 点击能正常通过、always-block 仍被拒、no-click 不出 token、可见性是前提**；**没有**证据表明 humanize 能提高真实站点 Turnstile 通过率，也没有证据表明会降低。
