@@ -310,3 +310,37 @@
 2. **可见性/遮挡是决定性前置条件**：`visibilityState=hidden` 时（本机后台/RDP 会话常见），Turnstile 不会出 token，且 mouseMoved 每次 5s；需要窗口真正可见（真实桌面使用场景本身就是可见的；自动化场景可加 `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion`，这些参数可经 `extra_args` 传入）。
 3. **无法用公开页面测出「humanize 对真实站点 Turnstile 的通过率提升」**：公开演示页只用测试 key（恒返回 DUMMY token、不评分行为）；真实站点 Turnstile 需要真实 sitekey + 真实业务后端校验，且 Turnstile 的成功率主要由 IP 信誉、浏览器指纹、Cloudflare 内部评分决定，鼠标轨迹只是其中很小的行为信号。要获得真实数据只能在自有站点（自己申请的 sitekey + 后端 `siteverify`）上做 A/B，本实验未做（不应对第三方站点做自动化绕过）。
 4. 本次只验证了 **测试 key 下 humanize 点击能正常通过、always-block 仍被拒、no-click 不出 token、可见性是前提**；**没有**证据表明 humanize 能提高真实站点 Turnstile 通过率，也没有证据表明会降低。
+
+## 12. 「真实 sitekey + 后端校验」的 humanize A/B：可行性核查（2026-12-24）
+
+结论先行：**本机没有 Cloudflare 账号/凭据，无法创建真实 Turnstile sitekey，因此「真实 sitekey + 后端 siteverify」的 A/B 没有在本机执行**。下面是核查过程、可用替代物与在自有站点上做该 A/B 的现成方法。
+
+### 12.1 真实 sitekey 的必要条件（为什么本机做不了）
+
+- 真实 sitekey（`0x4AAA...`）与配套 secret key 只能在 Cloudflare 账号的 Turnstile 后台创建，并需在 Hostname Management 里登记允许的域名；后端用真实 secret 调 `https://challenges.cloudflare.com/turnstile/v0/siteverify`，生产 secret 只接受真实 token、拒绝 `XXXX.DUMMY.TOKEN.XXXX`。
+- 本机检查：`~/.wrangler`、`~/.cloudflared`、`~/.config/.wrangler`、`~/.cf`、`~/.turnstile` 均不存在；环境变量名中无 `CLOUDFLARE_*` / `TURNSTILE_*` / `CF_*`；仓库内也没有真实 sitekey。没有可用的真实凭据。
+- 公开演示页全部使用官方测试 key（见 §12.2），真实 token 只在真实业务域名上签发，无法从公开页取得。
+
+### 12.2 公开页/官方 demo 的 key 核查
+
+| 来源 | sitekey | 后端 secret | 后端是否真调 siteverify | 备注 |
+|---|---|---|---|---|
+| 2captcha `demo/cloudflare-turnstile` | `3x00000000000000000000FF`（interactive） | 页面自带的演示后端，未知（按官方组合应为测试 secret） | 是（表单提交后才验证） | 页面 token 为 `XXXX.DUMMY.TOKEN.XXXX` |
+| nopecha `demo/turnstile` | `3x00000000000000000000FF`（interactive） | 同上 | — | 同上 |
+| 官方 demo `demo.turnstile.workers.dev`（源码 `cloudflare/turnstile-demo-workers`） | `1x00000000000000000000AA`（always-pass，可见） | 源码内硬编码 `1x0000000000000000000000000000000AA` | 是（`POST /handler` 调 `siteverify`，回显结果） | 官方 demo 也是测试 key，不是真实 sitekey；且本机 DNS 被污染（解析到 Facebook IP 31.13.x / `2a03:2880:face:b00c`），用 Google DoH 拿到的真实 Cloudflare 边缘 IP（104.21.37.198 / 172.67.212.178）在本网络 TLS 握手失败，无法直连；页面内容经 anysearch extract 核实 |
+
+- 官方文档（developers.cloudflare.com/turnstile/troubleshooting/testing/，2026-11-05 更新）确认测试 key 共 5 个 sitekey + 3 个 secret：`1x…AA` always pass、`2x…AB` always fail、`1x…BB`/`2x…BB` invisible、`3x…FF` forces interactive；测试 secret `1x…AA` 只接受 dummy token，生产 secret 只接受真实 token。
+- 实测 `siteverify`（直接 POST）：`secret=1x…AA` + `response=XXXX.DUMMY.TOKEN.XXXX` → `success:true`；`secret=1x…AA` + `response=not-a-token` → **`success:true`**（测试 secret 不校验 token 内容，只要求非空）；`secret=1x…AA` + 空 response → `missing-input-response`；`secret=2x…AA` + dummy token → `invalid-input-response`。因此「后端校验」在测试 secret 下无法区分 humanize 与 raw，也区分不了真 token 与伪造串。
+
+### 12.3 在自有站点上做真实 A/B 的方法（需要用户提供 Cloudflare 账号）
+
+1. 在 Cloudflare 控制台 → Turnstile → Add widget，添加自有域名（如 `test.example.com`），拿到真实 sitekey 与 secret key；模式选 Managed（含交互）或 Non-Interactive。
+2. 部署一个最小后端：`POST /verify` 接收 `cf-turnstile-response`，用真实 secret 调 `siteverify`，记录 `success`、`error-codes`、`challenge_ts`、`hostname`、`action`、`cdata`，返回 JSON。
+3. 前端放一个 `<div class="cf-turnstile" data-sitekey="<真实 sitekey>">` 和提交按钮；提交时把 token POST 给 `/verify`。
+4. 用本项目隔离后端分别跑两组 profile：A 组 `humanize_input=true`（`POST /api/profiles/{id}/input` `action=click` 点复选框 + `action=type` 填表单 + `action=click` 点提交），B 组 `humanize_input=false`（同样步骤但单次原生事件）。每组建议 ≥30 次（每次 `Page.reload` 拿新 token，token 单次有效），同一出口 IP、同一时间段交替进行，避免 IP 信誉漂移干扰。
+5. 统计指标：`/verify` 返回 `success:true` 的比例（主指标）、token 出现耗时、`error-codes` 分布（`invalid-input-response` / `timeout-or-duplicate` 等）。注意 Cloudflare 对真实站点的评分主要由 IP 信誉、浏览器环境与内部模型决定，鼠标轨迹只是弱信号，预期差异可能落在噪声内。
+
+### 12.4 本轮未做与边界
+
+- 未创建真实 sitekey（无 Cloudflare 凭据），未对任何第三方真实站点做自动化提交/绕过（只读取公开页面与官方 siteverify 的测试 secret 行为）。
+- 未验证：真实 sitekey 下 `humanize_input` 对 `siteverify.success` 的影响（待用户提供自有站点后按 §12.3 执行）。
